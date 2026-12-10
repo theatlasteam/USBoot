@@ -1,14 +1,39 @@
-# USBoot — Загрузка Android без внутренней eMMC и спасение Redmi 5 Plus (`vince`)
+<div align="center">
+  <img src="assets/logo.svg" alt="USBoot Logo" width="132" height="132" />
+  <h1>USBoot</h1>
+  <p><strong>Загрузка Android 16 (LineageOS 23.2) без внутренней eMMC и спасение Xiaomi Redmi 5 Plus (<code>vince</code>)</strong></p>
 
-**[English version (README.md)](README.md)**
+  <p>
+    <a href="https://github.com/theatlasteam/USBoot/releases/latest">
+      <img src="https://img.shields.io/github/v/release/theatlasteam/USBoot?style=for-the-badge&color=6200EE&logo=github" alt="Release" />
+    </a>
+    <img src="https://img.shields.io/badge/Android-16%20(LineageOS%2023.2)-03DAC6?style=for-the-badge&logo=android&logoColor=000000" alt="Android 16" />
+    <img src="https://img.shields.io/badge/Устройство-Redmi%205%20Plus%20(vince)-167C80?style=for-the-badge&logo=xiaomi&logoColor=white" alt="Device vince" />
+    <img src="https://img.shields.io/badge/WebUI-Material%20Design%202-6200EE?style=for-the-badge&logo=materialdesign&logoColor=white" alt="Material Design 2" />
+    <img src="https://img.shields.io/badge/Python-3.9%2B%20(Без%20зависимостей)-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/Лицензия-MIT-2E7D32?style=for-the-badge" alt="MIT License" />
+    </a>
+  </p>
 
-USBoot возвращает к жизни **Xiaomi Redmi 5 Plus (`vince`)** с изношенной или заблокированной в режиме «только чтение» внутренней eMMC (`pre_eol_info: 0x03` / `life_time: 0x0b`, частая проблема чипов SK Hynix `HCG8a4`), позволяя загрузить **LineageOS 23.2 (Android 16)** тремя способами:
+  <p>
+    <a href="README.md">English</a> &bull; <strong>Русская версия</strong>
+  </p>
+</div>
 
-1. **PC Stream (проверено полностью)** — загрузка напрямую с ПК по USB RNDIS без SD-карты и без флешек, через встроенный FUSE-движок с кэшированием записи (256 КБ, `loop0`/`loop1`/`loop2`).
-2. **USB OTG-накопитель** — загрузка `/system`, `/vendor`, `/data` с внешней USB-флешки или SSD.
-3. **microSD (экспериментально, ещё не тестировалось на железе)** — загрузка `/system`, `/vendor`, `/data` с `mmcblk1p1`/`p2`/`p4`. *(Если eMMC ещё принимает запись на стадии `0x0a`/`0x0b`, можно один раз прошить `USBoot.img` в раздел `boot` и получить полностью автономную загрузку с SD; если eMMC уже в режиме `0x03` read-only — запуск через `fastboot boot USBoot.img`.)*
+---
 
-Внутренние разделы `modem`, `dsp` и `persist` (с опцией `ro,noload`) монтируются автоматически только для чтения, поэтому родные Wi-Fi, Bluetooth, связь/IMEI, датчики и камера продолжают работать.
+USBoot возвращает к жизни **Xiaomi Redmi 5 Plus (`vince`)** с изношенной или заблокированной в режиме «только чтение» внутренней eMMC (`pre_eol_info: 0x03` / `life_time: 0x0b`, частая проблема чипов SK Hynix `HCG8a4`), позволяя загрузить **LineageOS 23.2 (Android 16)**:
+
+| Режим | Носитель | Статус | Описание |
+| :--- | :--- | :--- | :--- |
+| **PC Stream** | `loop0` / `loop1` / `loop2` по USB RNDIS | **Проверено** | Полностью без диска — FUSE-стриминг с ПК (кэш 256 КБ) |
+| **USB OTG** | Внешняя USB-флешка / SSD (`sda*`) | **Поддерживается** | Загрузка `/system`, `/vendor`, `/data` с OTG-накопителя |
+| **microSD** | `mmcblk1p1` / `p2` / `p4` | **Экспериментально** | Встроено в `USBoot.img` (ещё не тестировалось на реальной SD-карте) |
+
+> **Автономно или с ПК:** Если ваша eMMC на стадии `0x0a`/`0x0b` и ещё принимает запись, достаточно один раз прошить `USBoot.img` в раздел `boot` для полностью автономной загрузки с microSD. Если eMMC уже заблокирована в read-only (`0x03`), запуск выполняется через `fastboot boot USBoot.img` с ПК или другого телефона по USB-OTG.
+
+Внутренние разделы `modem`, `dsp` и `persist` (`ro,noload`) монтируются автоматически только для чтения, поэтому родные Wi-Fi, Bluetooth, связь/IMEI, датчики и камера продолжают работать.
 
 ---
 
@@ -17,22 +42,22 @@ USBoot возвращает к жизни **Xiaomi Redmi 5 Plus (`vince`)** с �
 - **Сенсорное пре-init меню на LVGL (`usboot-ui/`)**: статический бинарник `aarch64-linux-musl` с LiveBoot-логами, настройкой USB RNDIS, динамическим `fstab.qcom` и автоматическим `tmpfs` на `/metadata` для `aconfigd` в Android 16.
 - **Изоляция сетевого пространства имён (`CLONE_NEWNET`)**: переносит `rndis0`/`usb0` в отдельный netns, чтобы Android `netd` не мог оборвать USB-соединение во время загрузки.
 - **Встроенный Root-шелл (`192.168.42.2:10811`)**: работает прямо в rootfs Android с правами `AID_LOG` для живого `logcat`, отладки и бэкапа разделов EFS/persist.
-- **USBoot Studio (веб-интерфейс Material Design 2)**: сервер на стандартной библиотеке Python 3 (`usboot_webui.py`) без внешних зависимостей, официальный **Material Components for the Web (`material-components-web@14`)**, **русский и английский языки**, тёмная тема, живая телеметрия чтения/записи (МБ/с), просмотр логов kmsg/logcat, интерактивный root-шелл, кнопка `Fastboot Boot` и инспектор/бэкап внутренней eMMC.
+- **USBoot Studio (веб-интерфейс Material Design 2)**: сервер на стандартной библиотеке Python 3 (`usboot_webui.py`) без внешних зависимостей, официальный `material-components-web@14`, **русский и английский языки**, тёмная тема, живая телеметрия чтения/записи (МБ/с), просмотр логов kmsg/logcat, интерактивный root-шелл, кнопка `Fastboot Boot` и инспектор/бэкап внутренней eMMC.
 
 ---
 
 ## Быстрый старт (режим PC Stream)
 
 ### 1. Подготовьте образы
-1. Скачайте `USBoot.img` со страницы **[GitHub Releases](../../releases)** и положите в папку проекта.
+1. Скачайте `USBoot.img` со страницы **[GitHub Releases](https://github.com/theatlasteam/USBoot/releases/latest)** и положите в папку проекта.
 2. Извлеките raw-образы `system.img` и `vendor.img` из ZIP-архива LineageOS для `vince` (через `brotli` + `sdat2img.py`).
-3. Создайте пустой `userdata.img` прямо в веб-интерфейсе **USBoot Studio** (кнопка **«Создать Userdata»**).
+3. Создайте пустой `userdata.img` прямо в **USBoot Studio** (кнопка **«Создать Userdata»**).
 
 ### 2. Запустите USBoot Studio (WebUI)
 ```bash
 python3 usboot_webui.py
 ```
-Откройте в браузере **`http://127.0.0.1:8080`** (переключатель **RU / EN** и тёмная тема находятся в верхней панели).
+Откройте **`http://127.0.0.1:8080`** в браузере (переключатель **RU / EN** и тёмная тема находятся в верхней панели).
 
 ### 3. Загрузите телефон
 1. Переведите Redmi 5 Plus в **Fastboot** (`Громкость вниз + Питание`) и нажмите **Fastboot Boot** в WebUI (или выполните `fastboot boot USBoot.img`).
