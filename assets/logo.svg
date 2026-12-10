@@ -1,47 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="USBoot Logo — USB x LineageOS">
-  <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#141622"/>
-      <stop offset="100%" stop-color="#1d2436"/>
-    </linearGradient>
-    <linearGradient id="tridentGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#6200EE"/>
-      <stop offset="50%" stop-color="#167C80"/>
-      <stop offset="100%" stop-color="#03DAC6"/>
-    </linearGradient>
-    <linearGradient id="arcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#03DAC6"/>
-      <stop offset="50%" stop-color="#26C6DA"/>
-      <stop offset="100%" stop-color="#03DAC6"/>
-    </linearGradient>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="USBoot — USB x LineageOS">
+  <!-- Flat LineageOS Teal (#167C80) on transparent background -->
+  <g fill="none" stroke="#167C80" stroke-linecap="round" stroke-linejoin="round">
+    <!-- USB Trident stem & symmetrical branches (stop cleanly at circle edges) -->
+    <line x1="128" y1="212" x2="128" y2="112" stroke-width="11"/>
+    <path d="M 128 178 L 60 144 L 60 118" stroke-width="10"/>
+    <path d="M 128 178 L 196 144 L 196 118" stroke-width="10"/>
 
-  <!-- Rounded Material badge background -->
-  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bgGrad)" stroke="#03DAC6" stroke-opacity="0.28" stroke-width="2.5"/>
+    <!-- LineageOS connecting bars between center ring and side rings -->
+    <line x1="73.5" y1="100" x2="101" y2="92" stroke-width="10" stroke-linecap="butt"/>
+    <line x1="155" y1="92" x2="182.5" y2="100" stroke-width="10" stroke-linecap="butt"/>
 
-  <!-- USB Trident Trunk & Symmetrical Branches -->
-  <g fill="none" stroke="url(#tridentGrad)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
-    <!-- Central vertical USB stem from bottom base up to lowered middle circle -->
-    <line x1="128" y1="204" x2="128" y2="112"/>
-    <!-- Left USB branch up to leveled left circle -->
-    <path d="M 128 168 L 70 132 L 70 86"/>
-    <!-- Right USB branch up to leveled right circle -->
-    <path d="M 128 168 L 186 132 L 186 86"/>
+    <!-- LineageOS three hollow rings -->
+    <circle cx="128" cy="84" r="28" stroke-width="11"/>
+    <circle cx="60" cy="104" r="14" stroke-width="10"/>
+    <circle cx="196" cy="104" r="14" stroke-width="10"/>
   </g>
 
-  <!-- LineageOS-style curved bridge connecting the 3 circles (leveled sides, lowered middle) -->
-  <path d="M 70 84 Q 128 120 186 84" fill="none" stroke="url(#arcGrad)" stroke-width="11" stroke-linecap="round"/>
-
-  <!-- USB Base Circle -->
-  <circle cx="128" cy="206" r="15" fill="#6200EE" stroke="#03DAC6" stroke-width="3.5"/>
-
-  <!-- Left Leveled Circle (USB left node -> LineageOS circle) -->
-  <circle cx="70" cy="84" r="17" fill="#141622" stroke="#03DAC6" stroke-width="7"/>
-
-  <!-- Right Leveled Circle (USB right node -> LineageOS circle) -->
-  <circle cx="186" cy="84" r="17" fill="#141622" stroke="#03DAC6" stroke-width="7"/>
-
-  <!-- Lowered Middle Circle (USB center node -> LineageOS center ring) -->
-  <circle cx="128" cy="104" r="22" fill="#141622" stroke="#03DAC6" stroke-width="8"/>
-  <circle cx="128" cy="104" r="7" fill="#03DAC6"/>
+  <!-- Center LineageOS dot & USB solid base circle -->
+  <circle cx="128" cy="84" r="10.5" fill="#167C80"/>
+  <circle cx="128" cy="218" r="18" fill="#167C80"/>
 </svg>
