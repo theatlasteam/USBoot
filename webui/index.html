@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>USBoot Studio — Diskless Android Boot &amp; eMMC Recovery</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -16,7 +17,7 @@
   <header class="mdc-top-app-bar mdc-top-app-bar--fixed mdc-elevation--z4" id="app-bar">
     <div class="mdc-top-app-bar__row">
       <section class="mdc-top-app-bar__section mdc-top-app-bar__section--align-start">
-        <span class="material-icons" style="margin: 0 12px 0 4px;">usb</span>
+        <img src="/logo.svg" alt="USBoot" class="brand-logo" />
         <span class="mdc-top-app-bar__title" data-i18n="app_title">USBoot Studio</span>
       </section>
       <section class="mdc-top-app-bar__section mdc-top-app-bar__section--align-end" role="toolbar">
@@ -37,14 +38,14 @@
   <main class="mdc-top-app-bar--fixed-adjust">
     <!-- Material Design 2 Tab Bar -->
     <div class="app-tabs-wrap mdc-elevation--z1">
-      <div class="mdc-tab-bar" role="tablist" id="main-tab-bar" style="max-width: 1240px; margin: 0 auto;">
+      <div class="mdc-tab-bar" role="tablist" id="main-tab-bar" style="max-width: 1260px; margin: 0 auto;">
         <div class="mdc-tab-scroller">
           <div class="mdc-tab-scroller__scroll-area">
             <div class="mdc-tab-scroller__scroll-content">
               <button class="mdc-tab mdc-tab--active" role="tab" aria-selected="true" tabindex="0" data-tab="dashboard">
                 <span class="mdc-tab__content">
-                  <span class="mdc-tab__icon material-icons" aria-hidden="true">dashboard</span>
-                  <span class="mdc-tab__text-label" data-i18n="tab_dashboard">Partitions &amp; Stream</span>
+                  <span class="mdc-tab__icon material-icons" aria-hidden="true">rocket_launch</span>
+                  <span class="mdc-tab__text-label" data-i18n="tab_dashboard">Guide &amp; Stream</span>
                 </span>
                 <span class="mdc-tab-indicator mdc-tab-indicator--active">
                   <span class="mdc-tab-indicator__content mdc-tab-indicator__content--underline"></span>
@@ -64,7 +65,7 @@
               <button class="mdc-tab" role="tab" aria-selected="false" tabindex="-1" data-tab="shell">
                 <span class="mdc-tab__content">
                   <span class="mdc-tab__icon material-icons" aria-hidden="true">terminal</span>
-                  <span class="mdc-tab__text-label" data-i18n="tab_shell">Root Shell &amp; Controls</span>
+                  <span class="mdc-tab__text-label" data-i18n="tab_shell">Root Shell</span>
                 </span>
                 <span class="mdc-tab-indicator">
                   <span class="mdc-tab-indicator__content mdc-tab-indicator__content--underline"></span>
@@ -88,18 +89,33 @@
     </div>
 
     <div class="main-container">
-      <!-- TAB 1: DASHBOARD & STREAM -->
+      <!-- TAB 1: GUIDE & STREAM -->
       <section class="tab-panel active" id="panel-dashboard">
-        <!-- Quick Start Banner -->
-        <div class="quickstart-banner">
-          <div class="quickstart-title">
-            <span class="material-icons" style="font-size: 18px;">rocket_launch</span>
-            <span data-i18n="qs_title">Quick Start — Diskless PC Stream</span>
+        <!-- Interactive 4-Step Guided Workflow -->
+        <div class="mdc-card mdc-elevation--z2 stepper-card">
+          <div class="card-header" style="margin-bottom: 4px;">
+            <div>
+              <h2 class="card-title"><span class="material-icons">checklist</span> <span data-i18n="guide_title">Step-by-Step Guide — Diskless PC Stream</span></h2>
+              <p class="card-subtitle" data-i18n="guide_sub">Follow these 4 steps to boot Android 16 from your PC with zero internal eMMC writes</p>
+            </div>
           </div>
-          <div class="quickstart-steps">
-            <div data-i18n="qs_step1">1. Connect phone in Fastboot and click Fastboot Boot (or run fastboot boot USBoot.img).</div>
-            <div data-i18n="qs_step2">2. On the phone, tap ENABLE USB NET (192.168.42.2) and configure RNDIS IP 192.168.42.1 on PC.</div>
-            <div data-i18n="qs_step3">3. Click Start PC Stream below, then tap BOOT FROM PC STREAM on the phone.</div>
+          <div class="stepper-grid">
+            <div class="step-box" id="step-box-1">
+              <div class="step-head"><span class="step-num" id="step-num-1">1</span><span data-i18n="step1_title">Boot USBoot.img</span></div>
+              <div class="step-desc" data-i18n="step1_desc">Put your Redmi 5 Plus into Fastboot (Vol- + Power) and click Fastboot Boot below.</div>
+            </div>
+            <div class="step-box" id="step-box-2">
+              <div class="step-head"><span class="step-num" id="step-num-2">2</span><span data-i18n="step2_title">Enable USB Net</span></div>
+              <div class="step-desc" data-i18n="step2_desc">On the phone menu, tap ENABLE USB NET (192.168.42.2), then run the adapted RNDIS command on your PC.</div>
+            </div>
+            <div class="step-box" id="step-box-3">
+              <div class="step-head"><span class="step-num" id="step-num-3">3</span><span data-i18n="step3_title">Start PC Stream</span></div>
+              <div class="step-desc" data-i18n="step3_desc">Verify your system, vendor, and userdata images below, then click Start PC Stream.</div>
+            </div>
+            <div class="step-box" id="step-box-4">
+              <div class="step-head"><span class="step-num" id="step-num-4">4</span><span data-i18n="step4_title">Boot LineageOS</span></div>
+              <div class="step-desc" data-i18n="step4_desc">Tap BOOT FROM PC STREAM on the phone. Live throughput and logs will appear automatically.</div>
+            </div>
           </div>
         </div>
 
@@ -110,7 +126,7 @@
             <div class="metric-value" id="stat-read">0.0 MB</div>
             <div class="muted" id="stat-ops">0 block ops</div>
           </div>
-          <div class="mdc-card mdc-elevation--z2 card-pad metric-card accent-teal">
+          <div class="mdc-card mdc-elevation--z2 card-pad metric-card accent-mint">
             <div class="metric-label" data-i18n="metric_write">Total Write</div>
             <div class="metric-value" id="stat-write">0.0 MB</div>
             <div class="muted" data-i18n="metric_write_sub">writeback cached</div>
@@ -131,7 +147,7 @@
               </div>
             </div>
           </div>
-          <div class="mdc-card mdc-elevation--z2 card-pad metric-card accent-teal">
+          <div class="mdc-card mdc-elevation--z2 card-pad metric-card accent-mint">
             <div class="metric-label" data-i18n="metric_active_disk">Active Partition</div>
             <div class="metric-value" id="stat-disk">idle</div>
             <div class="muted" id="stat-client">Server stopped</div>
@@ -144,13 +160,20 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title"><span class="material-icons">storage</span> <span data-i18n="card_parts_title">Partition Images</span></h2>
-                <p class="card-subtitle" data-i18n="card_parts_sub">Assign raw ext4 images for diskless PC Stream boot (loop0 / loop1 / loop2)</p>
+                <p class="card-subtitle" data-i18n="card_parts_sub">Raw ext4 images streamed over USB (loop0 / loop1 / loop2)</p>
               </div>
-              <button class="mdc-button mdc-button--outlined" id="btn-open-create-userdata">
-                <span class="mdc-button__ripple"></span>
-                <i class="material-icons mdc-button__icon" aria-hidden="true">add</i>
-                <span class="mdc-button__label" data-i18n="btn_new_userdata">New Userdata</span>
-              </button>
+              <div style="display: flex; gap: 6px;">
+                <button class="mdc-button mdc-button--outlined" id="btn-open-resize-userdata">
+                  <span class="mdc-button__ripple"></span>
+                  <i class="material-icons mdc-button__icon" aria-hidden="true">aspect_ratio</i>
+                  <span class="mdc-button__label" data-i18n="btn_resize_userdata">Resize</span>
+                </button>
+                <button class="mdc-button mdc-button--outlined" id="btn-open-create-userdata">
+                  <span class="mdc-button__ripple"></span>
+                  <i class="material-icons mdc-button__icon" aria-hidden="true">add</i>
+                  <span class="mdc-button__label" data-i18n="btn_new_userdata">New</span>
+                </button>
+              </div>
             </div>
 
             <div class="part-row">
@@ -159,7 +182,7 @@
                 <div class="muted" id="meta-system">...</div>
               </div>
               <select class="m2-select" id="sel-system"></select>
-              <span class="badge badge-ok">RO</span>
+              <span class="badge badge-teal">RO</span>
             </div>
 
             <div class="part-row">
@@ -208,12 +231,12 @@
             </div>
           </div>
 
-          <!-- Phone & USB RNDIS Card -->
+          <!-- Phone & OS-Adaptive USB RNDIS Card -->
           <div class="mdc-card mdc-elevation--z2 card-pad">
             <div class="card-header">
               <div>
-                <h2 class="card-title"><span class="material-icons">smartphone</span> <span data-i18n="card_device_title">Device &amp; USB RNDIS</span></h2>
-                <p class="card-subtitle" data-i18n="card_device_sub">Live status over 192.168.42.2 &amp; fastboot detection</p>
+                <h2 class="card-title"><span class="material-icons">smartphone</span> <span data-i18n="card_device_title">Device &amp; USB RNDIS Setup</span></h2>
+                <p class="card-subtitle" data-i18n="card_device_sub">Adapted network command for your OS &amp; detected USB interface</p>
               </div>
               <span class="badge badge-err" id="phone-online-badge">OFFLINE</span>
             </div>
@@ -225,18 +248,22 @@
               <div><span class="metric-label" data-i18n="lbl_emmc_health">eMMC Health</span><div id="pi-emmc">—</div></div>
             </div>
 
-            <div class="metric-label" style="margin-bottom: 6px;" data-i18n="lbl_fastboot_devs">Detected Fastboot Devices</div>
+            <div class="metric-label" style="margin-bottom: 6px;" data-i18n="lbl_fastboot_devs">Fastboot Device</div>
             <div class="code-box" id="fastboot-box" style="margin-bottom: 14px;">Checking fastboot...</div>
 
-            <div class="metric-label" style="margin-bottom: 6px;">
-              <span data-i18n="lbl_rndis_setup">USB RNDIS Host Setup</span> (<span id="usb-iface-list">none</span>)
+            <div class="metric-label" style="margin-bottom: 8px;" data-i18n="lbl_rndis_setup">RNDIS Setup Command</div>
+            <div class="os-bar">
+              <button class="chip-btn active" data-os="Linux">Linux</button>
+              <button class="chip-btn" data-os="Windows">Windows</button>
+              <button class="chip-btn" data-os="Darwin">macOS</button>
+              <select class="m2-select" id="sel-usb-iface" style="height: 32px; min-width: 150px; margin-left: auto; font-size: 12.5px;"></select>
             </div>
-            <div class="code-box" id="rndis-cmd">sudo ip addr replace 192.168.42.1/24 dev usb0 &amp;&amp; sudo ip link set usb0 up</div>
+            <div class="code-box" id="rndis-cmd"></div>
             <div class="action-row">
               <button class="mdc-button mdc-button--outlined" id="btn-copy-rndis">
                 <span class="mdc-button__ripple"></span>
                 <i class="material-icons mdc-button__icon" aria-hidden="true">content_copy</i>
-                <span class="mdc-button__label" data-i18n="btn_copy_rndis">Copy RNDIS Command</span>
+                <span class="mdc-button__label" data-i18n="btn_copy_rndis">Copy Command</span>
               </button>
             </div>
           </div>
@@ -393,7 +420,7 @@
       <div class="mdc-dialog__surface" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title">
         <h2 class="mdc-dialog__title" id="dlg-title" data-i18n="dlg_title">Create Sparse ext4 Userdata Image</h2>
         <div class="mdc-dialog__content">
-          <p class="muted" style="margin-top: 0;" data-i18n="dlg_desc">Creates a sparse raw ext4 image ready for PC Stream (loop2).</p>
+          <p class="muted" style="margin-top: 0;" data-i18n="dlg_desc">Creates a sparse raw ext4 image (only uses disk space for written data).</p>
           <div style="display: flex; flex-direction: column; gap: 14px; margin-top: 12px;">
             <label class="mdc-text-field mdc-text-field--outlined" id="dlg-fname-field">
               <span class="mdc-notched-outline">
@@ -409,7 +436,7 @@
                 <span class="mdc-notched-outline__notch"><span class="mdc-floating-label" data-i18n="dlg_size">Size (GB)</span></span>
                 <span class="mdc-notched-outline__trailing"></span>
               </span>
-              <input class="mdc-text-field__input" type="number" id="dlg-size" value="4" min="1" max="64" />
+              <input class="mdc-text-field__input" type="number" id="dlg-size" value="16" min="1" max="128" />
             </label>
           </div>
         </div>
@@ -421,6 +448,45 @@
           <button type="button" class="mdc-button mdc-button--raised mdc-dialog__button" id="btn-confirm-create-userdata">
             <div class="mdc-button__ripple"></div>
             <span class="mdc-button__label" data-i18n="btn_create">Create</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="mdc-dialog__scrim"></div>
+  </div>
+
+  <!-- Material Design 2 Dialog: Lossless Sparse Resize Userdata -->
+  <div class="mdc-dialog" id="dialog-resize-userdata">
+    <div class="mdc-dialog__container">
+      <div class="mdc-dialog__surface" role="alertdialog" aria-modal="true" aria-labelledby="dlg-resize-title">
+        <h2 class="mdc-dialog__title" id="dlg-resize-title" data-i18n="dlg_resize_title">Resize Userdata Image (No Data Loss)</h2>
+        <div class="mdc-dialog__content">
+          <p class="muted" style="margin-top: 0;" data-i18n="dlg_resize_desc">Grows or safely shrinks your sparse ext4 userdata image without losing apps or data. A 32 GB sparse image only occupies actual written blocks on your PC.</p>
+          <p style="font-size: 13px; font-weight: 500; margin: 10px 0;" id="dlg-resize-current">...</p>
+          <div class="os-bar" style="margin-bottom: 14px;">
+            <button type="button" class="chip-btn" data-preset-gb="4">4 GB</button>
+            <button type="button" class="chip-btn" data-preset-gb="8">8 GB</button>
+            <button type="button" class="chip-btn" data-preset-gb="16">16 GB</button>
+            <button type="button" class="chip-btn active" data-preset-gb="32">32 GB</button>
+            <button type="button" class="chip-btn" data-preset-gb="64">64 GB</button>
+          </div>
+          <label class="mdc-text-field mdc-text-field--outlined" id="dlg-resize-size-field" style="width: 100%;">
+            <span class="mdc-notched-outline">
+              <span class="mdc-notched-outline__leading"></span>
+              <span class="mdc-notched-outline__notch"><span class="mdc-floating-label" data-i18n="dlg_size">Size (GB)</span></span>
+              <span class="mdc-notched-outline__trailing"></span>
+            </span>
+            <input class="mdc-text-field__input" type="number" id="dlg-resize-size" value="32" min="1" max="128" />
+          </label>
+        </div>
+        <div class="mdc-dialog__actions">
+          <button type="button" class="mdc-button mdc-dialog__button" data-mdc-dialog-action="cancel">
+            <div class="mdc-button__ripple"></div>
+            <span class="mdc-button__label" data-i18n="btn_cancel">Cancel</span>
+          </button>
+          <button type="button" class="mdc-button mdc-button--raised mdc-dialog__button" id="btn-confirm-resize-userdata">
+            <div class="mdc-button__ripple"></div>
+            <span class="mdc-button__label" data-i18n="btn_resize_apply">Resize Now</span>
           </button>
         </div>
       </div>

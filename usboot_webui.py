@@ -32,22 +32,55 @@ OP_FLUSH = 3
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBUI_DIR = os.path.join(BASE_DIR, "webui")
+ASSETS_DIR = os.path.join(BASE_DIR, "assets")
 BACKUP_DIR = os.path.join(BASE_DIR, "efs_backup")
 PHONE_IP = "192.168.42.2"
 SHELL_PORT = 10811
 
 
-def detect_linux_usb_ifaces() -> list[str]:
-    if platform.system() != "Linux":
-        return []
-    net_dir = "/sys/class/net"
-    if not os.path.isdir(net_dir):
-        return []
+def detect_usb_ifaces() -> list[dict]:
+    """Detect USB RNDIS / tether network interfaces with link state on Linux/Windows."""
+    sys_name = platform.system()
     found = []
-    for name in sorted(os.listdir(net_dir)):
-        if name.startswith(("usb", "rndis")) or ("u" in name and name.startswith("enp")):
-            found.append(name)
+    if sys_name == "Linux":
+        net_dir = "/sys/class/net"
+        if os.path.isdir(net_dir):
+            for name in sorted(os.listdir(net_dir)):
+                is_usb = name.startswith(("usb", "rndis")) or ("u" in name and name.startswith("enp"))
+                if not is_usb:
+                    dev_link = os.path.join(net_dir, name, "device")
+                    if os.path.islink(dev_link) and "usb" in os.path.realpath(dev_link):
+                        is_usb = True
+                if is_usb:
+                    oper = "unknown"
+                    try:
+                        with open(os.path.join(net_dir, name, "operstate"), "r") as f:
+                            oper = f.read().strip()
+                    except OSError:
+                        pass
+                    found.append({"name": name, "state": oper})
+    elif sys_name == "Windows":
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'RNDIS|Android|USB' } | Select-Object -ExpandProperty Name"],
+                capture_output=True, text=True, timeout=4,
+            )
+            for ln in res.stdout.splitlines():
+                if ln.strip():
+                    found.append({"name": ln.strip(), "state": "detected"})
+        except Exception:
+            pass
     return found
+
+
+def file_sizes(path: str) -> tuple[int, int]:
+    """Return (apparent_bytes, actual_disk_bytes) for sparse-aware reporting."""
+    st = os.stat(path)
+    actual = getattr(st, "st_blocks", 0) * 512
+    if actual <= 0:
+        actual = st.st_size
+    return st.st_size, min(actual, st.st_size)
 
 
 def list_img_files() -> list[dict]:
@@ -195,10 +228,12 @@ class StreamManager:
         for key in ("system", "vendor", "userdata", "boot_img"):
             p = self._resolve_path(self.config[key])
             exists = os.path.isfile(p)
+            sz, disk = file_sizes(p) if exists else (0, 0)
             imgs[key] = {
                 "path": self.config[key],
                 "exists": exists,
-                "size": os.path.getsize(p) if exists else 0,
+                "size": sz,
+                "disk_usage": disk,
             }
         return {
             "running": self.running,
@@ -209,7 +244,7 @@ class StreamManager:
             "config": self.config,
             "images": imgs,
             "stats": self.stats,
-            "usb_ifaces": detect_linux_usb_ifaces(),
+            "usb_ifaces": detect_usb_ifaces(),
             "platform": platform.system(),
             "available_imgs": list_img_files(),
             "backups": list_backups(),
@@ -614,6 +649,21 @@ def make_handler(manager: StreamManager, hub: EventHub):
                 self._send_json(200, {"ok": True, "partitions": parts})
                 return
 
+            if path == "/logo.svg":
+                logo_path = os.path.join(ASSETS_DIR, "logo.svg")
+                if not os.path.isfile(logo_path):
+                    self.send_error(404, "Logo not found")
+                    return
+                with open(logo_path, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
             # Static files
             rel = "index.html" if path in ("/", "") else path.lstrip("/")
             full = os.path.normpath(os.path.join(WEBUI_DIR, rel))
@@ -651,7 +701,7 @@ def make_handler(manager: StreamManager, hub: EventHub):
 
             if path == "/api/userdata/create":
                 filename = os.path.basename(body.get("filename", "userdata.img").strip() or "userdata.img")
-                size_gb = max(1, min(64, int(body.get("size_gb", 4))))
+                size_gb = max(1, min(128, int(body.get("size_gb", 4))))
                 target = os.path.join(BASE_DIR, filename)
                 try:
                     with open(target, "wb") as f:
@@ -660,7 +710,56 @@ def make_handler(manager: StreamManager, hub: EventHub):
                     if mkfs:
                         subprocess.run([mkfs, "-F", "-L", "userdata", target], check=True, capture_output=True)
                     hub.publish("state", manager.get_state())
-                    self._send_json(200, {"ok": True, "message": f"Created {size_gb} GB ext4 image: {filename}"})
+                    self._send_json(200, {"ok": True, "message": f"Created {size_gb} GB sparse ext4 image: {filename}"})
+                except Exception as e:
+                    self._send_json(500, {"ok": False, "message": str(e)})
+                return
+
+            if path == "/api/userdata/resize":
+                if manager.running:
+                    self._send_json(400, {"ok": False, "message": "Stop PC Stream before resizing userdata.img!"})
+                    return
+                filename = os.path.basename(body.get("filename", manager.config["userdata"]).strip() or "userdata.img")
+                new_gb = max(1, min(128, int(body.get("size_gb", 16))))
+                target = os.path.join(BASE_DIR, filename)
+                if not os.path.isfile(target):
+                    self._send_json(404, {"ok": False, "message": f"Image not found: {filename}"})
+                    return
+                new_bytes = new_gb * 1024 * 1024 * 1024
+                cur_bytes = os.path.getsize(target)
+                e2fsck = shutil.which("e2fsck")
+                resize2fs = shutil.which("resize2fs")
+                if not resize2fs:
+                    self._send_json(400, {"ok": False, "message": "resize2fs not found (install e2fsprogs)"})
+                    return
+                try:
+                    if e2fsck:
+                        r = subprocess.run([e2fsck, "-f", "-y", target], capture_output=True, text=True, timeout=60)
+                        if r.returncode not in (0, 1, 2):
+                            self._send_json(400, {"ok": False, "message": f"e2fsck failed: {(r.stderr or r.stdout).strip()}"})
+                            return
+                    if new_bytes >= cur_bytes:
+                        with open(target, "r+b") as f:
+                            f.truncate(new_bytes)
+                        r = subprocess.run([resize2fs, target], capture_output=True, text=True, timeout=60)
+                        if r.returncode != 0:
+                            self._send_json(400, {"ok": False, "message": f"resize2fs failed: {(r.stderr or r.stdout).strip()}"})
+                            return
+                    else:
+                        r = subprocess.run([resize2fs, target, f"{new_gb}G"], capture_output=True, text=True, timeout=60)
+                        if r.returncode != 0:
+                            self._send_json(400, {"ok": False, "message": f"Cannot shrink to {new_gb} GB: {(r.stderr or r.stdout).strip()}"})
+                            return
+                        with open(target, "r+b") as f:
+                            f.truncate(new_bytes)
+                    sz, disk = file_sizes(target)
+                    hub.publish("state", manager.get_state())
+                    self._send_json(200, {
+                        "ok": True,
+                        "message": f"Resized {filename} to {new_gb} GB losslessly (actual disk usage: {disk / (1024**3):.2f} GB)",
+                        "size": sz,
+                        "disk_usage": disk,
+                    })
                 except Exception as e:
                     self._send_json(500, {"ok": False, "message": str(e)})
                 return

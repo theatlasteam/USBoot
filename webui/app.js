@@ -1,4 +1,4 @@
-/* USBoot Studio — Material Design 2 Frontend Controller with EN / RU i18n */
+/* USBoot Studio — Material Design 2 Frontend Controller (EN/RU, OS-Adaptive RNDIS, Lossless Sparse Resize) */
 (() => {
   const {
     topAppBar: { MDCTopAppBar },
@@ -10,11 +10,11 @@
     snackbar: { MDCSnackbar },
   } = mdc;
 
-  // Initialize official Material Components for the Web (M2)
   new MDCTopAppBar(document.getElementById("app-bar"));
   const tabBar = new MDCTabBar(document.getElementById("main-tab-bar"));
   const progressBar = new MDCLinearProgress(document.getElementById("stream-progress"));
   const createDialog = new MDCDialog(document.getElementById("dialog-create-userdata"));
+  const resizeDialog = new MDCDialog(document.getElementById("dialog-resize-userdata"));
   const snackbar = new MDCSnackbar(document.getElementById("app-snackbar"));
 
   document.querySelectorAll(".mdc-button, .mdc-icon-button").forEach((el) => new MDCRipple(el));
@@ -46,9 +46,7 @@
       el.placeholder = t(el.dataset.i18nPh);
     });
     const shellOut = document.getElementById("shell-output");
-    if (!shellOut.dataset.touched) {
-      shellOut.textContent = t("shell_ready");
-    }
+    if (!shellOut.dataset.touched) shellOut.textContent = t("shell_ready");
     if (appState) renderState(appState);
     if (lastPhoneStatus) renderPhoneStatus(lastPhoneStatus);
   }
@@ -76,7 +74,7 @@
     return `${val.toFixed(idx >= 2 ? 2 : 0)} ${units[idx]}`;
   }
 
-  // Dark / Light M2 theme toggle
+  // Dark / Light theme
   const themeBtn = document.getElementById("btn-theme-toggle");
   if (localStorage.getItem("usboot-dark") === "1") {
     document.body.classList.add("dark-theme");
@@ -97,11 +95,61 @@
     });
   });
 
-  // State & telemetry rendering
+  // State & OS-adaptive RNDIS command
   let appState = null;
   let lastPhoneStatus = null;
+  let selectedOS = "Linux";
+  let osUserPicked = false;
   let allLogs = [];
   let activeLogFilter = "all";
+
+  function buildRndisCommand(osName, iface) {
+    if (osName === "Windows") {
+      const adapter = iface || "Ethernet 2";
+      return `netsh interface ip set address name="${adapter}" static 192.168.42.1 255.255.255.0`;
+    }
+    if (osName === "Darwin") {
+      const dev = iface || "en5";
+      return `sudo ifconfig ${dev} 192.168.42.1 netmask 255.255.255.0 up`;
+    }
+    const dev = iface || "usb0";
+    return `sudo ip addr replace 192.168.42.1/24 dev ${dev} && sudo ip link set ${dev} up`;
+  }
+
+  function updateRndisCmd() {
+    const sel = document.getElementById("sel-usb-iface");
+    const iface = sel.value || "";
+    document.getElementById("rndis-cmd").textContent = buildRndisCommand(selectedOS, iface);
+  }
+
+  document.querySelectorAll("[data-os]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      osUserPicked = true;
+      selectedOS = btn.dataset.os;
+      document.querySelectorAll("[data-os]").forEach((b) => b.classList.toggle("active", b === btn));
+      updateRndisCmd();
+    });
+  });
+  document.getElementById("sel-usb-iface").addEventListener("change", updateRndisCmd);
+
+  function updateStepper() {
+    const hasIface = appState && (appState.usb_ifaces || []).length > 0;
+    const isRunning = appState && appState.running;
+    const isConn = appState && appState.connected;
+    const isOnline = lastPhoneStatus && lastPhoneStatus.online;
+    const stepDone = [
+      Boolean(hasIface || isConn || isOnline),
+      Boolean(hasIface || isConn || isOnline),
+      Boolean(isRunning),
+      Boolean(isConn || isOnline),
+    ];
+    stepDone.forEach((done, i) => {
+      const box = document.getElementById(`step-box-${i + 1}`);
+      const num = document.getElementById(`step-num-${i + 1}`);
+      box.classList.toggle("done", done);
+      num.textContent = done ? "✓" : String(i + 1);
+    });
+  }
 
   function populateSelect(selId, imgs, currentVal) {
     const sel = document.getElementById(selId);
@@ -124,6 +172,11 @@
 
   function renderState(st) {
     appState = st;
+    if (!osUserPicked && st.platform) {
+      selectedOS = st.platform;
+      document.querySelectorAll("[data-os]").forEach((b) => b.classList.toggle("active", b.dataset.os === selectedOS));
+    }
+
     const dot = document.getElementById("top-status-dot");
     const txt = document.getElementById("top-status-text");
     dot.className = "status-dot" + (st.connected ? " connected" : st.running ? " running" : "");
@@ -131,6 +184,7 @@
 
     document.getElementById("btn-stream-start").disabled = st.running;
     document.getElementById("btn-stream-stop").disabled = !st.running;
+    document.getElementById("btn-open-resize-userdata").disabled = st.running;
     document.getElementById("stat-client").textContent = st.connected
       ? t("client_connected", { addr: st.client_addr })
       : st.running
@@ -141,19 +195,34 @@
       populateSelect(`sel-${key}`, st.available_imgs || [], st.config[key]);
       const info = st.images[key];
       const meta = document.getElementById(`meta-${key}`);
-      meta.textContent = info.exists
-        ? t("part_ready", { size: fmtSize(info.size) })
-        : t("part_missing", { path: info.path });
-      meta.style.color = info.exists ? "" : "var(--status-err)";
+      if (!info.exists) {
+        meta.textContent = t("part_missing", { path: info.path });
+        meta.style.color = "var(--status-err)";
+      } else if (key === "userdata" && info.disk_usage && info.disk_usage < info.size * 0.95) {
+        meta.textContent = t("part_ready_sparse", { size: fmtSize(info.size), disk: fmtSize(info.disk_usage) });
+        meta.style.color = "";
+      } else {
+        meta.textContent = t("part_ready", { size: fmtSize(info.size) });
+        meta.style.color = "";
+      }
     });
 
+    const ifaceSel = document.getElementById("sel-usb-iface");
+    const prevIface = ifaceSel.value;
     const ifaces = st.usb_ifaces || [];
-    document.getElementById("usb-iface-list").textContent = ifaces.length ? ifaces.join(", ") : t("rndis_none");
-    const ifaceHint = ifaces[0] || "usb0";
-    document.getElementById("rndis-cmd").textContent =
-      st.platform === "Linux"
-        ? `sudo ip addr replace 192.168.42.1/24 dev ${ifaceHint} && sudo ip link set ${ifaceHint} up`
-        : "IPv4 RNDIS: 192.168.42.1 / 255.255.255.0";
+    if (ifaces.length) {
+      ifaceSel.innerHTML = ifaces
+        .map((it) => {
+          const name = typeof it === "string" ? it : it.name;
+          const stLbl = typeof it === "string" ? "" : ` (${it.state})`;
+          return `<option value="${name}" ${name === prevIface ? "selected" : ""}>${name}${stLbl}</option>`;
+        })
+        .join("");
+    } else {
+      const defName = selectedOS === "Windows" ? "Ethernet 2" : selectedOS === "Darwin" ? "en5" : "usb0";
+      ifaceSel.innerHTML = `<option value="${defName}">${t("rndis_none")} (${defName})</option>`;
+    }
+    updateRndisCmd();
 
     const backups = st.backups || [];
     document.getElementById("existing-backups").textContent = backups.length
@@ -161,6 +230,7 @@
       : t("backups_none");
 
     renderTelemetry(st.stats || {});
+    updateStepper();
   }
 
   function renderPhoneStatus(ph) {
@@ -181,6 +251,7 @@
       badge.textContent = t("badge_offline");
       badge.className = "badge badge-err";
     }
+    updateStepper();
   }
 
   async function api(url, opts = {}) {
@@ -248,10 +319,43 @@
   document.getElementById("btn-open-create-userdata").addEventListener("click", () => createDialog.open());
   document.getElementById("btn-confirm-create-userdata").addEventListener("click", async () => {
     const filename = document.getElementById("dlg-fname").value.trim() || "userdata.img";
-    const size_gb = parseInt(document.getElementById("dlg-size").value, 10) || 4;
+    const size_gb = parseInt(document.getElementById("dlg-size").value, 10) || 16;
     createDialog.close();
     toast(t("toast_creating_ud", { gb: size_gb, name: filename }));
     const res = await api("/api/userdata/create", {
+      method: "POST",
+      body: JSON.stringify({ filename, size_gb }),
+    });
+    toast(res.message || "OK");
+    refreshAll();
+  });
+
+  // Lossless sparse resize userdata dialog
+  document.getElementById("btn-open-resize-userdata").addEventListener("click", () => {
+    if (appState && appState.images && appState.images.userdata) {
+      const u = appState.images.userdata;
+      document.getElementById("dlg-resize-current").textContent = t("dlg_resize_now", {
+        size: fmtSize(u.size),
+        disk: fmtSize(u.disk_usage || u.size),
+      });
+    }
+    resizeDialog.open();
+  });
+
+  document.querySelectorAll("[data-preset-gb]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-preset-gb]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("dlg-resize-size").value = btn.dataset.presetGb;
+    });
+  });
+
+  document.getElementById("btn-confirm-resize-userdata").addEventListener("click", async () => {
+    const filename = document.getElementById("sel-userdata").value || "userdata.img";
+    const size_gb = parseInt(document.getElementById("dlg-resize-size").value, 10) || 32;
+    resizeDialog.close();
+    toast(t("toast_resizing_ud", { name: filename, gb: size_gb }));
+    const res = await api("/api/userdata/resize", {
       method: "POST",
       body: JSON.stringify({ filename, size_gb }),
     });
@@ -280,9 +384,9 @@
     el.scrollTop = el.scrollHeight;
   }
 
-  document.querySelectorAll(".chip-btn").forEach((btn) => {
+  document.querySelectorAll("[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".chip-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("[data-filter]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       activeLogFilter = btn.dataset.filter;
       renderLogs();
@@ -301,7 +405,7 @@
       const action = btn.dataset.phoneAction;
       toast(t("toast_action_sent", { act: action }));
       const res = await api("/api/phone/action", { method: "POST", body: JSON.stringify({ action }) });
-      toast(res.ok ? res.message : res.message);
+      toast(res.message || "OK");
     });
   });
 
