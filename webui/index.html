@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>USBoot Studio — Diskless Android Boot &amp; eMMC Recovery</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet" />
+  <link href="https://unpkg.com/material-components-web@14.0.0/dist/material-components-web.min.css" rel="stylesheet" />
+  <link href="styles.css" rel="stylesheet" />
+</head>
+<body class="mdc-typography">
+  <!-- Material Design 2 Top App Bar -->
+  <header class="mdc-top-app-bar mdc-top-app-bar--fixed mdc-elevation--z4" id="app-bar">
+    <div class="mdc-top-app-bar__row">
+      <section class="mdc-top-app-bar__section mdc-top-app-bar__section--align-start">
+        <span class="material-icons" style="margin: 0 12px 0 4px;">usb</span>
+        <span class="mdc-top-app-bar__title" data-i18n="app_title">USBoot Studio</span>
+      </section>
+      <section class="mdc-top-app-bar__section mdc-top-app-bar__section--align-end" role="toolbar">
+        <span class="status-pill" id="top-status-pill">
+          <span class="status-dot" id="top-status-dot"></span>
+          <span id="top-status-text">IDLE</span>
+        </span>
+        <button class="lang-btn" id="btn-lang-toggle" title="Switch language (EN / RU)">
+          <span class="material-icons" style="font-size: 16px;">translate</span>
+          <span id="lang-label">RU</span>
+        </button>
+        <button class="material-icons mdc-top-app-bar__action-item mdc-icon-button" id="btn-refresh-all" aria-label="Refresh status" title="Refresh status">refresh</button>
+        <button class="material-icons mdc-top-app-bar__action-item mdc-icon-button" id="btn-theme-toggle" aria-label="Toggle dark theme" title="Toggle dark theme">dark_mode</button>
+      </section>
+    </div>
+  </header>
+
+  <main class="mdc-top-app-bar--fixed-adjust">
+    <!-- Material Design 2 Tab Bar -->
+    <div class="app-tabs-wrap mdc-elevation--z1">
+      <div class="mdc-tab-bar" role="tablist" id="main-tab-bar" style="max-width: 1240px; margin: 0 auto;">
+        <div class="mdc-tab-scroller">
+          <div class="mdc-tab-scroller__scroll-area">
+            <div class="mdc-tab-scroller__scroll-content">
+              <button class="mdc-tab mdc-tab--active" role="tab" aria-selected="true" tabindex="0" data-tab="dashboard">
+                <span class="mdc-tab__content">
+                  <span class="mdc-tab__icon material-icons" aria-hidden="true">dashboard</span>
+                  <span class="mdc-tab__text-label" data-i18n="tab_dashboard">Partitions &amp; Stream</span>
+                </span>
+                <span class="mdc-tab-indicator mdc-tab-indicator--active">
+                  <span class="mdc-tab-indicator__content mdc-tab-indicator__content--underline"></span>
+                </span>
+                <span class="mdc-tab__ripple"></span>
+              </button>
+              <button class="mdc-tab" role="tab" aria-selected="false" tabindex="-1" data-tab="logs">
+                <span class="mdc-tab__content">
+                  <span class="mdc-tab__icon material-icons" aria-hidden="true">article</span>
+                  <span class="mdc-tab__text-label" data-i18n="tab_logs">Live Logs</span>
+                </span>
+                <span class="mdc-tab-indicator">
+                  <span class="mdc-tab-indicator__content mdc-tab-indicator__content--underline"></span>
+                </span>
+                <span class="mdc-tab__ripple"></span>
+              </button>
+              <button class="mdc-tab" role="tab" aria-selected="false" tabindex="-1" data-tab="shell">
+                <span class="mdc-tab__content">
+                  <span class="mdc-tab__icon material-icons" aria-hidden="true">terminal</span>
+                  <span class="mdc-tab__text-label" data-i18n="tab_shell">Root Shell &amp; Controls</span>
+                </span>
+                <span class="mdc-tab-indicator">
+                  <span class="mdc-tab-indicator__content mdc-tab-indicator__content--underline"></span>
+                </span>
+                <span class="mdc-tab__ripple"></span>
+              </button>
+              <button class="mdc-tab" role="tab" aria-selected="false" tabindex="-1" data-tab="emmc">
+                <span class="mdc-tab__content">
+                  <span class="mdc-tab__icon material-icons" aria-hidden="true">memory</span>
+                  <span class="mdc-tab__text-label" data-i18n="tab_emmc">eMMC Recovery</span>
+                </span>
+                <span class="mdc-tab-indicator">
+                  <span class="mdc-tab-indicator__content mdc-tab-indicator__content--underline"></span>
+                </span>
+                <span class="mdc-tab__ripple"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="main-container">
+      <!-- TAB 1: DASHBOARD & STREAM -->
+      <section class="tab-panel active" id="panel-dashboard">
+        <!-- Quick Start Banner -->
+        <div class="quickstart-banner">
+          <div class="quickstart-title">
+            <span class="material-icons" style="font-size: 18px;">rocket_launch</span>
+            <span data-i18n="qs_title">Quick Start — Diskless PC Stream</span>
+          </div>
+          <div class="quickstart-steps">
+            <div data-i18n="qs_step1">1. Connect phone in Fastboot and click Fastboot Boot (or run fastboot boot USBoot.img).</div>
+            <div data-i18n="qs_step2">2. On the phone, tap ENABLE USB NET (192.168.42.2) and configure RNDIS IP 192.168.42.1 on PC.</div>
+            <div data-i18n="qs_step3">3. Click Start PC Stream below, then tap BOOT FROM PC STREAM on the phone.</div>
+          </div>
+        </div>
+
+        <!-- Live Telemetry Cards -->
+        <div class="grid-4">
+          <div class="mdc-card mdc-elevation--z2 card-pad metric-card">
+            <div class="metric-label" data-i18n="metric_read">Total Read</div>
+            <div class="metric-value" id="stat-read">0.0 MB</div>
+            <div class="muted" id="stat-ops">0 block ops</div>
+          </div>
+          <div class="mdc-card mdc-elevation--z2 card-pad metric-card accent-teal">
+            <div class="metric-label" data-i18n="metric_write">Total Write</div>
+            <div class="metric-value" id="stat-write">0.0 MB</div>
+            <div class="muted" data-i18n="metric_write_sub">writeback cached</div>
+          </div>
+          <div class="mdc-card mdc-elevation--z2 card-pad metric-card">
+            <div class="metric-label" data-i18n="metric_throughput">Throughput</div>
+            <div class="metric-value" id="stat-mbps">0.00 MB/s</div>
+            <div role="progressbar" class="mdc-linear-progress" id="stream-progress" style="margin-top: 8px;">
+              <div class="mdc-linear-progress__buffer">
+                <div class="mdc-linear-progress__buffer-bar"></div>
+                <div class="mdc-linear-progress__buffer-dots"></div>
+              </div>
+              <div class="mdc-linear-progress__bar mdc-linear-progress__primary-bar">
+                <span class="mdc-linear-progress__bar-inner"></span>
+              </div>
+              <div class="mdc-linear-progress__bar mdc-linear-progress__secondary-bar">
+                <span class="mdc-linear-progress__bar-inner"></span>
+              </div>
+            </div>
+          </div>
+          <div class="mdc-card mdc-elevation--z2 card-pad metric-card accent-teal">
+            <div class="metric-label" data-i18n="metric_active_disk">Active Partition</div>
+            <div class="metric-value" id="stat-disk">idle</div>
+            <div class="muted" id="stat-client">Server stopped</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <!-- Partition Loader Card -->
+          <div class="mdc-card mdc-elevation--z2 card-pad">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title"><span class="material-icons">storage</span> <span data-i18n="card_parts_title">Partition Images</span></h2>
+                <p class="card-subtitle" data-i18n="card_parts_sub">Assign raw ext4 images for diskless PC Stream boot (loop0 / loop1 / loop2)</p>
+              </div>
+              <button class="mdc-button mdc-button--outlined" id="btn-open-create-userdata">
+                <span class="mdc-button__ripple"></span>
+                <i class="material-icons mdc-button__icon" aria-hidden="true">add</i>
+                <span class="mdc-button__label" data-i18n="btn_new_userdata">New Userdata</span>
+              </button>
+            </div>
+
+            <div class="part-row">
+              <div>
+                <strong>loop0 — /system</strong>
+                <div class="muted" id="meta-system">...</div>
+              </div>
+              <select class="m2-select" id="sel-system"></select>
+              <span class="badge badge-ok">RO</span>
+            </div>
+
+            <div class="part-row">
+              <div>
+                <strong>loop1 — /vendor</strong>
+                <div class="muted" id="meta-vendor">...</div>
+              </div>
+              <select class="m2-select" id="sel-vendor"></select>
+              <span class="badge badge-warn">RW</span>
+            </div>
+
+            <div class="part-row">
+              <div>
+                <strong>loop2 — /data</strong>
+                <div class="muted" id="meta-userdata">...</div>
+              </div>
+              <select class="m2-select" id="sel-userdata"></select>
+              <span class="badge badge-warn">RW</span>
+            </div>
+
+            <div class="part-row">
+              <div>
+                <strong data-i18n="part_boot_label">Fastboot Image</strong>
+                <div class="muted" id="meta-boot_img">...</div>
+              </div>
+              <select class="m2-select" id="sel-boot_img"></select>
+              <span class="badge badge-ok">BOOT</span>
+            </div>
+
+            <div class="action-row">
+              <button class="mdc-button mdc-button--raised" id="btn-stream-start">
+                <span class="mdc-button__ripple"></span>
+                <i class="material-icons mdc-button__icon" aria-hidden="true">play_arrow</i>
+                <span class="mdc-button__label" data-i18n="btn_start_stream">Start PC Stream</span>
+              </button>
+              <button class="mdc-button mdc-button--outlined" id="btn-stream-stop" disabled>
+                <span class="mdc-button__ripple"></span>
+                <i class="material-icons mdc-button__icon" aria-hidden="true">stop</i>
+                <span class="mdc-button__label" data-i18n="btn_stop_stream">Stop Stream</span>
+              </button>
+              <button class="mdc-button mdc-button--outlined" id="btn-fastboot-boot">
+                <span class="mdc-button__ripple"></span>
+                <i class="material-icons mdc-button__icon" aria-hidden="true">bolt</i>
+                <span class="mdc-button__label" data-i18n="btn_fastboot_boot">Fastboot Boot</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Phone & USB RNDIS Card -->
+          <div class="mdc-card mdc-elevation--z2 card-pad">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title"><span class="material-icons">smartphone</span> <span data-i18n="card_device_title">Device &amp; USB RNDIS</span></h2>
+                <p class="card-subtitle" data-i18n="card_device_sub">Live status over 192.168.42.2 &amp; fastboot detection</p>
+              </div>
+              <span class="badge badge-err" id="phone-online-badge">OFFLINE</span>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;">
+              <div><span class="metric-label" data-i18n="lbl_device">Device</span><div id="pi-device">—</div></div>
+              <div><span class="metric-label" data-i18n="lbl_android">Android / SDK</span><div id="pi-android">—</div></div>
+              <div><span class="metric-label" data-i18n="lbl_boot_state">Boot State</span><div id="pi-boot">—</div></div>
+              <div><span class="metric-label" data-i18n="lbl_emmc_health">eMMC Health</span><div id="pi-emmc">—</div></div>
+            </div>
+
+            <div class="metric-label" style="margin-bottom: 6px;" data-i18n="lbl_fastboot_devs">Detected Fastboot Devices</div>
+            <div class="code-box" id="fastboot-box" style="margin-bottom: 14px;">Checking fastboot...</div>
+
+            <div class="metric-label" style="margin-bottom: 6px;">
+              <span data-i18n="lbl_rndis_setup">USB RNDIS Host Setup</span> (<span id="usb-iface-list">none</span>)
+            </div>
+            <div class="code-box" id="rndis-cmd">sudo ip addr replace 192.168.42.1/24 dev usb0 &amp;&amp; sudo ip link set usb0 up</div>
+            <div class="action-row">
+              <button class="mdc-button mdc-button--outlined" id="btn-copy-rndis">
+                <span class="mdc-button__ripple"></span>
+                <i class="material-icons mdc-button__icon" aria-hidden="true">content_copy</i>
+                <span class="mdc-button__label" data-i18n="btn_copy_rndis">Copy RNDIS Command</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: LIVE LOGS -->
+      <section class="tab-panel" id="panel-logs">
+        <div class="mdc-card mdc-elevation--z2 card-pad">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title"><span class="material-icons">article</span> <span data-i18n="card_logs_title">Live Phone Stream Logs</span></h2>
+              <p class="card-subtitle" data-i18n="card_logs_sub">Real-time UDP kmsg + logcat stream (port 10810)</p>
+            </div>
+            <button class="mdc-button mdc-button--outlined" id="btn-clear-logs">
+              <span class="mdc-button__ripple"></span>
+              <i class="material-icons mdc-button__icon" aria-hidden="true">delete_sweep</i>
+              <span class="mdc-button__label" data-i18n="btn_clear">Clear</span>
+            </button>
+          </div>
+          <div class="filter-bar">
+            <button class="chip-btn active" data-filter="all" data-i18n="filter_all">All</button>
+            <button class="chip-btn" data-filter="error" data-i18n="filter_error">Errors</button>
+            <button class="chip-btn" data-filter="init" data-i18n="filter_init">Init</button>
+            <button class="chip-btn" data-filter="logcat" data-i18n="filter_logcat">Logcat</button>
+            <button class="chip-btn" data-filter="system" data-i18n="filter_system">Server</button>
+            <label class="mdc-text-field mdc-text-field--outlined mdc-text-field--no-label" id="log-search-field" style="height: 36px; margin-left: auto; min-width: 240px;">
+              <span class="mdc-notched-outline">
+                <span class="mdc-notched-outline__leading"></span>
+                <span class="mdc-notched-outline__trailing"></span>
+              </span>
+              <input class="mdc-text-field__input" type="text" id="log-search-input" data-i18n-ph="ph_filter_text" placeholder="Filter text..." />
+            </label>
+          </div>
+          <div class="log-console" id="log-console"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ROOT SHELL & CONTROLS -->
+      <section class="tab-panel" id="panel-shell">
+        <div class="mdc-card mdc-elevation--z2 card-pad" style="margin-bottom: 20px;">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title"><span class="material-icons">build</span> <span data-i18n="card_controls_title">Quick Device Controls</span></h2>
+              <p class="card-subtitle" data-i18n="card_controls_sub">Direct root actions via private USB netns (192.168.42.2:10811)</p>
+            </div>
+          </div>
+          <div class="action-row" style="margin-top: 0;">
+            <button class="mdc-button mdc-button--raised" data-phone-action="mount_modem">
+              <span class="mdc-button__ripple"></span>
+              <i class="material-icons mdc-button__icon">cell_tower</i>
+              <span class="mdc-button__label" data-i18n="btn_mount_modem">Mount Modem / DSP / Persist</span>
+            </button>
+            <button class="mdc-button mdc-button--outlined" data-phone-action="patch_metadata">
+              <span class="mdc-button__ripple"></span>
+              <i class="material-icons mdc-button__icon">healing</i>
+              <span class="mdc-button__label" data-i18n="btn_patch_meta">Hot-Fix /metadata</span>
+            </button>
+            <button class="mdc-button mdc-button--outlined" data-phone-action="reboot">
+              <span class="mdc-button__ripple"></span>
+              <i class="material-icons mdc-button__icon">restart_alt</i>
+              <span class="mdc-button__label" data-i18n="btn_reboot">Reboot</span>
+            </button>
+            <button class="mdc-button mdc-button--outlined" data-phone-action="reboot_bootloader">
+              <span class="mdc-button__ripple"></span>
+              <i class="material-icons mdc-button__icon">settings_input_component</i>
+              <span class="mdc-button__label" data-i18n="btn_bootloader">Bootloader</span>
+            </button>
+            <button class="mdc-button mdc-button--outlined" data-phone-action="reboot_recovery">
+              <span class="mdc-button__ripple"></span>
+              <i class="material-icons mdc-button__icon">construction</i>
+              <span class="mdc-button__label" data-i18n="btn_recovery">Recovery</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="mdc-card mdc-elevation--z2 card-pad">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title"><span class="material-icons">terminal</span> <span data-i18n="card_shell_title">Interactive Root Shell</span></h2>
+              <p class="card-subtitle" data-i18n="card_shell_sub">Run commands directly inside Android's rootfs (chroot + AID_LOG)</p>
+            </div>
+          </div>
+          <div class="code-box shell-output" id="shell-output"></div>
+          <form class="shell-input-row" id="shell-form">
+            <label class="mdc-text-field mdc-text-field--outlined" id="shell-input-field">
+              <span class="mdc-notched-outline">
+                <span class="mdc-notched-outline__leading"></span>
+                <span class="mdc-notched-outline__notch"><span class="mdc-floating-label" data-i18n="lbl_shell_cmd">Shell command</span></span>
+                <span class="mdc-notched-outline__trailing"></span>
+              </span>
+              <input class="mdc-text-field__input" type="text" id="shell-cmd-input" autocomplete="off" />
+            </label>
+            <button class="mdc-button mdc-button--raised" type="submit">
+              <span class="mdc-button__ripple"></span>
+              <i class="material-icons mdc-button__icon">send</i>
+              <span class="mdc-button__label" data-i18n="btn_run">Run</span>
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 4: eMMC RECOVERY -->
+      <section class="tab-panel" id="panel-emmc">
+        <div class="mdc-card mdc-elevation--z2 card-pad">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title"><span class="material-icons">memory</span> <span data-i18n="card_emmc_title">Internal eMMC Partition Inspector &amp; EFS Backup</span></h2>
+              <p class="card-subtitle" data-i18n="card_emmc_sub">Probe read-only / dying mmcblk0 partitions and back up EFS/persist to efs_backup/</p>
+            </div>
+            <div class="action-row" style="margin-top: 0;">
+              <button class="mdc-button mdc-button--outlined" id="btn-probe-emmc">
+                <span class="mdc-button__ripple"></span>
+                <i class="material-icons mdc-button__icon">search</i>
+                <span class="mdc-button__label" data-i18n="btn_probe_emmc">Probe mmcblk0</span>
+              </button>
+              <button class="mdc-button mdc-button--raised" id="btn-backup-efs">
+                <span class="mdc-button__ripple"></span>
+                <i class="material-icons mdc-button__icon">save_alt</i>
+                <span class="mdc-button__label" data-i18n="btn_backup_efs">Backup EFS &amp; Persist</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="existing-backups" class="muted" style="margin-bottom: 16px;">...</div>
+
+          <div class="mdc-data-table full-width-table">
+            <div class="mdc-data-table__table-container">
+              <table class="mdc-data-table__table" aria-label="eMMC Partitions">
+                <thead>
+                  <tr class="mdc-data-table__header-row">
+                    <th class="mdc-data-table__header-cell" role="columnheader" data-i18n="th_partition">Partition</th>
+                    <th class="mdc-data-table__header-cell mdc-data-table__header-cell--numeric" role="columnheader" data-i18n="th_size">Size</th>
+                    <th class="mdc-data-table__header-cell" role="columnheader" data-i18n="th_read_test">Read Test</th>
+                    <th class="mdc-data-table__header-cell" role="columnheader" data-i18n="th_action">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="mdc-data-table__content" id="emmc-table-body">
+                  <tr class="mdc-data-table__row">
+                    <td class="mdc-data-table__cell" colspan="4" data-i18n="emmc_empty_row">Click "Probe mmcblk0" while the phone is booted to inspect internal eMMC partitions.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Material Design 2 Dialog: Create Blank Userdata -->
+  <div class="mdc-dialog" id="dialog-create-userdata">
+    <div class="mdc-dialog__container">
+      <div class="mdc-dialog__surface" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title">
+        <h2 class="mdc-dialog__title" id="dlg-title" data-i18n="dlg_title">Create Sparse ext4 Userdata Image</h2>
+        <div class="mdc-dialog__content">
+          <p class="muted" style="margin-top: 0;" data-i18n="dlg_desc">Creates a sparse raw ext4 image ready for PC Stream (loop2).</p>
+          <div style="display: flex; flex-direction: column; gap: 14px; margin-top: 12px;">
+            <label class="mdc-text-field mdc-text-field--outlined" id="dlg-fname-field">
+              <span class="mdc-notched-outline">
+                <span class="mdc-notched-outline__leading"></span>
+                <span class="mdc-notched-outline__notch"><span class="mdc-floating-label" data-i18n="dlg_fname">Filename</span></span>
+                <span class="mdc-notched-outline__trailing"></span>
+              </span>
+              <input class="mdc-text-field__input" type="text" id="dlg-fname" value="userdata.img" />
+            </label>
+            <label class="mdc-text-field mdc-text-field--outlined" id="dlg-size-field">
+              <span class="mdc-notched-outline">
+                <span class="mdc-notched-outline__leading"></span>
+                <span class="mdc-notched-outline__notch"><span class="mdc-floating-label" data-i18n="dlg_size">Size (GB)</span></span>
+                <span class="mdc-notched-outline__trailing"></span>
+              </span>
+              <input class="mdc-text-field__input" type="number" id="dlg-size" value="4" min="1" max="64" />
+            </label>
+          </div>
+        </div>
+        <div class="mdc-dialog__actions">
+          <button type="button" class="mdc-button mdc-dialog__button" data-mdc-dialog-action="cancel">
+            <div class="mdc-button__ripple"></div>
+            <span class="mdc-button__label" data-i18n="btn_cancel">Cancel</span>
+          </button>
+          <button type="button" class="mdc-button mdc-button--raised mdc-dialog__button" id="btn-confirm-create-userdata">
+            <div class="mdc-button__ripple"></div>
+            <span class="mdc-button__label" data-i18n="btn_create">Create</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="mdc-dialog__scrim"></div>
+  </div>
+
+  <!-- Material Design 2 Snackbar -->
+  <aside class="mdc-snackbar" id="app-snackbar">
+    <div class="mdc-snackbar__surface" role="status" aria-relevant="additions">
+      <div class="mdc-snackbar__label" aria-atomic="false"></div>
+      <div class="mdc-snackbar__actions" aria-atomic="true">
+        <button type="button" class="mdc-button mdc-snackbar__action">
+          <div class="mdc-button__ripple"></div>
+          <span class="mdc-button__label">OK</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <script src="https://unpkg.com/material-components-web@14.0.0/dist/material-components-web.min.js"></script>
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

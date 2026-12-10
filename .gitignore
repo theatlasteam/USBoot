@@ -1,0 +1,28 @@
+# Partition & ROM images (attach USBoot.img to GitHub Releases instead)
+*.img
+*.zip
+*.bin
+*.transfer.list
+sdd.sfdisk
+
+# Personal device dumps & logs (NEVER commit EFS/persist backups!)
+efs_backup/
+*.log
+
+# Local build toolchains & unpacked ramdisks
+boot_unpacked/
+twrp_unpacked/
+twrp_boot_check/
+lvgl/
+zig/
+mnt_vendor/
+usboot.c
+usboot-ui/obj/
+usboot-ui/usboot_musl
+usboot-ui/usboot_lvgl
+usboot-ui/srcs.txt
+
+# Python & OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
