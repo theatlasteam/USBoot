@@ -31,23 +31,31 @@ LV_FONT_DECLARE(roboto_28);
 LV_FONT_DECLARE(roboto_40);
 LV_FONT_DECLARE(roboto_mono_20);
 
-/* Material Design 2 Dark Theme Palette */
-#define COL_BG          0x121212
-#define COL_SURFACE_1   0x181818
-#define COL_CARD        0x222222
-#define COL_APPBAR      0x272727
-#define COL_NAVBAR      0x2D2D2D
-#define COL_PRIMARY     0xBB86FC
-#define COL_PRIMARY_BG  0x332940
-#define COL_SECONDARY   0x03DAC6
-#define COL_ERROR       0xCF6679
-#define COL_TEXT_HIGH   0xE8E8E8
-#define COL_TEXT_MED    0xA0A0A0
-#define COL_TEXT_DARK   0x121212
-#define COL_BORDER      0x383838
-#define COL_BTN_OFF     0x383838
+/* Material 3 Expressive (M3E) Dark Theme Palette — Seed: LineageOS Teal (#167C80) */
+#define COL_BG               0x0E1514
+#define COL_SURFACE_LOW      0x161D1D
+#define COL_SURFACE          0x1B2322
+#define COL_SURFACE_HIGH     0x252D2C
+#define COL_SURFACE_HIGHEST  0x303837
+#define COL_PRIMARY          0x4DDADA
+#define COL_ON_PRIMARY       0x003737
+#define COL_PRIMARY_CONT     0x004F50
+#define COL_ON_PRIMARY_CONT  0x9CF1F0
+#define COL_SECONDARY        0x6DD58C
+#define COL_SECONDARY_CONT   0x324B4B
+#define COL_ON_SEC_CONT      0xCCE8E7
+#define COL_TERTIARY         0xB3C8E8
+#define COL_TERTIARY_CONT    0x334863
+#define COL_ERROR            0xFFB4AB
+#define COL_ERROR_CONT       0x93000A
+#define COL_ON_ERROR_CONT    0xFFDAD6
+#define COL_TEXT_HIGH        0xDDE4E3
+#define COL_TEXT_MED         0xBEC9C8
+#define COL_TEXT_DARK        0x003737
+#define COL_BORDER           0x3F4948
+#define COL_BTN_OFF          0x252D2C
 
-/* ==================== High-FPS Atomic Framebuffer Driver ==================== */
+/* ==================== High-FPS Dirty-Band Atomic Framebuffer Driver ==================== */
 
 typedef struct {
     int fbfd;
@@ -62,6 +70,11 @@ typedef struct {
     uint32_t row_bytes;
     int double_buf;
     int cur_page;
+    int first_frame;
+    int32_t dirty_y1;
+    int32_t dirty_y2;
+    int32_t prev_y1;
+    int32_t prev_y2;
 } fast_fb_t;
 
 static fast_fb_t g_fb;
@@ -89,30 +102,53 @@ static void fast_fb_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t 
             src += src_stride;
             dst += g_fb.row_bytes;
         }
+        if (y1 < g_fb.dirty_y1) g_fb.dirty_y1 = y1;
+        if (y2 > g_fb.dirty_y2) g_fb.dirty_y2 = y2;
     }
 
-    /* Commit to hardware panel ONCE per frame to eliminate top-to-bottom strip wiping */
+    /* Commit only the dirty scanline band to hardware panel once per frame */
     if (lv_display_flush_is_last(disp)) {
-        int next_page = g_fb.double_buf ? (1 - g_fb.cur_page) : 0;
-        uint32_t y_off = (uint32_t)next_page * g_fb.h;
-        uint8_t *page_ptr = g_fb.fb_mem + (size_t)y_off * g_fb.finfo.line_length;
+        if (g_fb.dirty_y1 <= g_fb.dirty_y2) {
+            int next_page = g_fb.double_buf ? (1 - g_fb.cur_page) : 0;
+            uint32_t y_off = (uint32_t)next_page * g_fb.h;
+            uint8_t *page_ptr = g_fb.fb_mem + (size_t)y_off * g_fb.finfo.line_length;
 
-        if (g_fb.finfo.line_length == g_fb.row_bytes) {
-            memcpy(page_ptr, g_fb.shadow, (size_t)g_fb.h * g_fb.row_bytes);
-        } else {
-            for (uint32_t y = 0; y < g_fb.h; y++) {
-                memcpy(page_ptr + (size_t)y * g_fb.finfo.line_length,
-                       g_fb.shadow + (size_t)y * g_fb.row_bytes,
-                       g_fb.row_bytes);
+            int32_t cy1 = g_fb.dirty_y1;
+            int32_t cy2 = g_fb.dirty_y2;
+            if (g_fb.first_frame) {
+                cy1 = 0;
+                cy2 = (int32_t)g_fb.h - 1;
+            } else if (g_fb.double_buf && g_fb.prev_y1 <= g_fb.prev_y2) {
+                if (g_fb.prev_y1 < cy1) cy1 = g_fb.prev_y1;
+                if (g_fb.prev_y2 > cy2) cy2 = g_fb.prev_y2;
             }
-        }
 
-        g_fb.vinfo.xoffset = 0;
-        g_fb.vinfo.yoffset = y_off;
-        g_fb.vinfo.activate |= FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
-        ioctl(g_fb.fbfd, FBIOPUT_VSCREENINFO, &g_fb.vinfo);
-        ioctl(g_fb.fbfd, FBIOPAN_DISPLAY, &g_fb.vinfo);
-        g_fb.cur_page = next_page;
+            if (g_fb.finfo.line_length == g_fb.row_bytes) {
+                size_t band_off = (size_t)cy1 * g_fb.row_bytes;
+                size_t band_len = (size_t)(cy2 - cy1 + 1) * g_fb.row_bytes;
+                memcpy(page_ptr + band_off, g_fb.shadow + band_off, band_len);
+            } else {
+                for (int32_t y = cy1; y <= cy2; y++) {
+                    memcpy(page_ptr + (size_t)y * g_fb.finfo.line_length,
+                           g_fb.shadow + (size_t)y * g_fb.row_bytes,
+                           g_fb.row_bytes);
+                }
+            }
+
+            g_fb.vinfo.xoffset = 0;
+            g_fb.vinfo.yoffset = y_off;
+            if (g_fb.first_frame || ioctl(g_fb.fbfd, FBIOPAN_DISPLAY, &g_fb.vinfo) < 0) {
+                g_fb.vinfo.activate |= FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+                ioctl(g_fb.fbfd, FBIOPUT_VSCREENINFO, &g_fb.vinfo);
+                ioctl(g_fb.fbfd, FBIOPAN_DISPLAY, &g_fb.vinfo);
+            }
+            g_fb.cur_page = next_page;
+            g_fb.prev_y1 = g_fb.dirty_y1;
+            g_fb.prev_y2 = g_fb.dirty_y2;
+            g_fb.first_frame = 0;
+        }
+        g_fb.dirty_y1 = (int32_t)g_fb.h;
+        g_fb.dirty_y2 = -1;
     }
 
     lv_display_flush_ready(disp);
@@ -161,6 +197,11 @@ static lv_display_t *fast_fb_create(const char *path) {
     g_fb.double_buf = (g_fb.vinfo.yres_virtual >= g_fb.h * 2 &&
                        (size_t)g_fb.finfo.smem_len >= (size_t)g_fb.h * 2 * g_fb.finfo.line_length);
     g_fb.cur_page = 0;
+    g_fb.first_frame = 1;
+    g_fb.dirty_y1 = (int32_t)g_fb.h;
+    g_fb.dirty_y2 = -1;
+    g_fb.prev_y1 = 0;
+    g_fb.prev_y2 = (int32_t)g_fb.h - 1;
 
     lv_display_t *disp = lv_display_create((int32_t)g_fb.w, (int32_t)g_fb.h);
     if (g_fb.vinfo.bits_per_pixel == 16) lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
@@ -186,28 +227,61 @@ static void fast_fb_destroy(void) {
 
 /* ==================== App State & Widgets ==================== */
 
-/* Actions: 1=boot USB, 2=boot SD, 3=fastboot, 4=recovery, 5=poweroff, 6=PC Stream */
+/* Actions: 1=boot USB, 2=boot SD, 3=fastboot, 4=recovery, 5=poweroff, 6=PC Stream, 7=Normal Boot, 8=RAM Boot */
 static volatile int action = 0;
 static int auto_boot = 0;
 static int skip_emmc = 1;
 static int liveboot_enabled = 1;
+static int haptics_enabled = 1;
+static int cpu_boost_enabled = 1;
+static int ram_loaded = 0;
+static int ram_data_idx = 1; /* 0=512MB, 1=1GB, 2=1.5GB */
 static int active_tab = 0;
 static int pc_net_ready = 0;
 
-/* AppBar & Navigation */
+/* Multi-Userdata Dualboot Profile Selection (0=p4, 1=p5, 2=p6, 3=p7) */
+static int usb_profile_idx = 0;
+static int sd_profile_idx = 0;
+static int usb_profile_avail[4] = { 1, 0, 0, 0 };
+static int sd_profile_avail[4] = { 1, 0, 0, 0 };
+
+/* AppBar & Navigation (5 tabs: Boot, Storage, Labs, Logs, Settings) */
 static lv_obj_t *lbl_appbar_title = NULL;
-static lv_obj_t *pages[4] = { NULL, NULL, NULL, NULL };
-static lv_obj_t *nav_btns[4] = { NULL, NULL, NULL, NULL };
-static lv_obj_t *nav_ripples[4] = { NULL, NULL, NULL, NULL };
-static lv_obj_t *nav_icons[4] = { NULL, NULL, NULL, NULL };
-static lv_obj_t *nav_labels[4] = { NULL, NULL, NULL, NULL };
-static lv_obj_t *nav_inds[4] = { NULL, NULL, NULL, NULL };
+static lv_obj_t *batt_pill_obj = NULL;
+static lv_obj_t *lbl_batt_pill = NULL;
+static lv_obj_t *pages[5] = { NULL, NULL, NULL, NULL, NULL };
+static lv_obj_t *nav_btns[5] = { NULL, NULL, NULL, NULL, NULL };
+static lv_obj_t *nav_ripples[5] = { NULL, NULL, NULL, NULL, NULL };
+static lv_obj_t *nav_icons[5] = { NULL, NULL, NULL, NULL, NULL };
+static lv_obj_t *nav_labels[5] = { NULL, NULL, NULL, NULL, NULL };
+static lv_obj_t *nav_inds[5] = { NULL, NULL, NULL, NULL, NULL };
+
+/* Labs (Experimental) Page Widgets */
+static lv_obj_t *lbl_ram_meminfo = NULL;
+static lv_obj_t *ram_sz_btns[3] = { NULL, NULL, NULL };
+static lv_obj_t *ram_sz_lbls[3] = { NULL, NULL, NULL };
+static lv_obj_t *bar_ram_prog = NULL;
+static lv_obj_t *lbl_ram_status = NULL;
+static lv_obj_t *ram_unplug_banner = NULL;
+static lv_obj_t *lbl_ram_unplug = NULL;
+static lv_obj_t *btn_ram_load = NULL;
+static lv_obj_t *lbl_btn_ram_load = NULL;
+static lv_obj_t *btn_ram_boot = NULL;
+static lv_obj_t *lbl_labs_msg = NULL;
 
 /* Boot Page Widgets */
 static lv_obj_t *lbl_emmc_badge = NULL;
 static lv_obj_t *lbl_emmc_summary = NULL;
 static lv_obj_t *lbl_usb_status = NULL;
+static lv_obj_t *lbl_usb_rom = NULL;
+static lv_obj_t *usb_prof_row = NULL;
+static lv_obj_t *usb_prof_btns[4] = { NULL, NULL, NULL, NULL };
+static lv_obj_t *usb_prof_lbls[4] = { NULL, NULL, NULL, NULL };
 static lv_obj_t *lbl_sd_status = NULL;
+static lv_obj_t *lbl_sd_rom = NULL;
+static lv_obj_t *sd_prof_row = NULL;
+static lv_obj_t *sd_prof_btns[4] = { NULL, NULL, NULL, NULL };
+static lv_obj_t *sd_prof_lbls[4] = { NULL, NULL, NULL, NULL };
 static lv_obj_t *btn_usb = NULL;
 static lv_obj_t *lbl_btn_usb = NULL;
 static lv_obj_t *btn_sd = NULL;
@@ -216,6 +290,7 @@ static lv_obj_t *lbl_pc_status = NULL;
 static lv_obj_t *lbl_boot_msg = NULL;
 
 /* Storage Page Widgets */
+static lv_obj_t *lbl_batt_detail = NULL;
 static lv_obj_t *lbl_emmc_detail = NULL;
 static lv_obj_t *lbl_block_list = NULL;
 static lv_obj_t *lbl_scan_time = NULL;
@@ -302,6 +377,234 @@ static int cmp_str_ptr(const void *a, const void *b) {
     const char *sa = *(const char *const *)a;
     const char *sb = *(const char *const *)b;
     return strcmp(sa, sb);
+}
+
+/* ==================== Haptics, Battery & ROM Info ==================== */
+
+static void haptic_pulse(int ms) {
+    if (!haptics_enabled || ms <= 0) return;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", ms);
+    int fd = open("/sys/class/timed_output/vibrator/enable", O_WRONLY);
+    if (fd >= 0) {
+        (void)write(fd, buf, strlen(buf));
+        close(fd);
+        return;
+    }
+    fd = open("/sys/class/leds/vibrator/duration", O_WRONLY);
+    if (fd >= 0) {
+        (void)write(fd, buf, strlen(buf));
+        close(fd);
+        int afd = open("/sys/class/leds/vibrator/activate", O_WRONLY);
+        if (afd >= 0) {
+            (void)write(afd, "1", 1);
+            close(afd);
+        }
+    }
+}
+
+static void refresh_battery_info(void) {
+    static char prev_pill[40] = "";
+    static char prev_detail[256] = "";
+
+    char cap[16], status[32], volt[24], temp[24];
+    read_sysfs("/sys/class/power_supply/battery/capacity", cap, sizeof(cap));
+    read_sysfs("/sys/class/power_supply/battery/status", status, sizeof(status));
+    read_sysfs("/sys/class/power_supply/battery/voltage_now", volt, sizeof(volt));
+    read_sysfs("/sys/class/power_supply/battery/temp", temp, sizeof(temp));
+
+    int pct = atoi(cap);
+    int charging = (strcasecmp(status, "Charging") == 0 || strcasecmp(status, "Full") == 0);
+    double v_volts = strtod(volt, NULL) / 1000000.0;
+    double t_c = strtod(temp, NULL) / 10.0;
+
+    if (lbl_batt_pill && batt_pill_obj) {
+        char pill_txt[40];
+        if (strcmp(cap, "N/A") == 0) {
+            snprintf(pill_txt, sizeof(pill_txt), "--%%");
+        } else {
+            snprintf(pill_txt, sizeof(pill_txt), "%d%%%s", pct, charging ? " +" : "");
+        }
+        if (strcmp(pill_txt, prev_pill) != 0) {
+            snprintf(prev_pill, sizeof(prev_pill), "%s", pill_txt);
+            lv_label_set_text(lbl_batt_pill, pill_txt);
+            uint32_t bg = charging ? 0x0F5223 : (pct > 0 && pct <= 15 ? COL_ERROR_CONT : COL_SECONDARY_CONT);
+            uint32_t fg = charging ? 0xC4EED0 : (pct > 0 && pct <= 15 ? COL_ON_ERROR_CONT : COL_ON_SEC_CONT);
+            lv_obj_set_style_bg_color(batt_pill_obj, lv_color_hex(bg), 0);
+            lv_obj_set_style_text_color(lbl_batt_pill, lv_color_hex(fg), 0);
+        }
+    }
+
+    static char prev_ram[96] = "";
+    unsigned long long mem_tot_kb = 0, mem_avail_kb = 0;
+    {
+        FILE *mfp = fopen("/proc/meminfo", "r");
+        if (mfp) {
+            char mline[128];
+            while (fgets(mline, sizeof(mline), mfp)) {
+                unsigned long long v = 0;
+                if (sscanf(mline, "MemTotal: %llu kB", &v) == 1) mem_tot_kb = v;
+                else if (sscanf(mline, "MemAvailable: %llu kB", &v) == 1) mem_avail_kb = v;
+                else if (mem_avail_kb == 0 && sscanf(mline, "MemFree: %llu kB", &v) == 1) mem_avail_kb = v;
+            }
+            fclose(mfp);
+        }
+    }
+    double ram_tot_gb = (double)mem_tot_kb / (1024.0 * 1024.0);
+    double ram_free_gb = (double)mem_avail_kb / (1024.0 * 1024.0);
+
+    if (lbl_ram_meminfo) {
+        char rbuf[96];
+        snprintf(rbuf, sizeof(rbuf), "RAM: %.2f GB total  |  %.2f GB free", ram_tot_gb, ram_free_gb);
+        if (strcmp(rbuf, prev_ram) != 0) {
+            snprintf(prev_ram, sizeof(prev_ram), "%s", rbuf);
+            lv_label_set_text(lbl_ram_meminfo, rbuf);
+        }
+    }
+
+    if (lbl_batt_detail) {
+        char det[256];
+        snprintf(det, sizeof(det),
+                 "Charge  : %s%% (%s)\n"
+                 "Voltage : %.2f V   |   Temp: %.1f C\n"
+                 "Memory  : %.2f GB total (%.2f GB free)\n"
+                 "Device  : Redmi 5 Plus (vince / msm8953)",
+                 strcmp(cap, "N/A") == 0 ? "?" : cap, status,
+                 v_volts, t_c, ram_tot_gb, ram_free_gb);
+        if (strcmp(det, prev_detail) != 0) {
+            snprintf(prev_detail, sizeof(prev_detail), "%s", det);
+            lv_label_set_text(lbl_batt_detail, det);
+        }
+    }
+}
+
+static void apply_cpu_boost(void) {
+    if (!cpu_boost_enabled) return;
+    for (int i = 0; i < 8; i++) {
+        char p[96];
+        snprintf(p, sizeof(p), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", i);
+        int fd = open(p, O_WRONLY);
+        if (fd >= 0) {
+            (void)write(fd, "performance", 11);
+            close(fd);
+        }
+    }
+}
+
+static int parse_prop_file(const char *path, char *rom, size_t rom_sz,
+                           char *rel, size_t rel_sz, char *patch, size_t patch_sz) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        if (strncmp(line, "ro.lineage.display.version=", 27) == 0 && !rom[0]) {
+            snprintf(rom, rom_sz, "LineageOS %s", line + 27);
+        } else if (strncmp(line, "ro.lineage.version=", 19) == 0 && !rom[0]) {
+            snprintf(rom, rom_sz, "LineageOS %s", line + 19);
+        } else if (strncmp(line, "ro.build.display.id=", 20) == 0 && !rom[0]) {
+            snprintf(rom, rom_sz, "%s", line + 20);
+        } else if (strncmp(line, "ro.build.version.release=", 25) == 0 && !rel[0]) {
+            snprintf(rel, rel_sz, "%s", line + 25);
+        } else if (strncmp(line, "ro.build.version.security_patch=", 32) == 0 && !patch[0]) {
+            snprintf(patch, patch_sz, "%s", line + 32);
+        }
+    }
+    fclose(fp);
+    return (rom[0] || rel[0]) ? 0 : -1;
+}
+
+static void probe_rom_info(const char *blk_name, char *out, size_t out_sz) {
+    char dev_path[96], dev_str[32];
+    snprintf(dev_path, sizeof(dev_path), "/sys/class/block/%s/dev", blk_name);
+    read_sysfs(dev_path, dev_str, sizeof(dev_str));
+    unsigned int maj = 0, min = 0;
+    if (sscanf(dev_str, "%u:%u", &maj, &min) != 2) {
+        snprintf(out, out_sz, "ROM: Unknown");
+        return;
+    }
+
+    const char *node = "/dev/tmp_rom_blk";
+    unlink(node);
+    mknod(node, S_IFBLK | 0600, makedev(maj, min));
+    mkdir("/tmp_rom", 0755);
+
+    char rom[96] = {0}, rel[24] = {0}, patch[32] = {0};
+    int ok = -1;
+    if (mount(node, "/tmp_rom", "ext4", MS_RDONLY | MS_NOATIME, "noload") == 0 ||
+        mount(node, "/tmp_rom", "ext4", MS_RDONLY | MS_NOATIME, NULL) == 0) {
+        if (parse_prop_file("/tmp_rom/system/build.prop", rom, sizeof(rom), rel, sizeof(rel), patch, sizeof(patch)) == 0 ||
+            parse_prop_file("/tmp_rom/build.prop", rom, sizeof(rom), rel, sizeof(rel), patch, sizeof(patch)) == 0) {
+            ok = 0;
+        }
+        umount("/tmp_rom");
+    }
+    rmdir("/tmp_rom");
+    unlink(node);
+
+    if (ok == 0) {
+        snprintf(out, out_sz, "ROM: %s%s%s%s%s",
+                 rom[0] ? rom : "Android",
+                 rel[0] ? "  |  Android " : "", rel,
+                 patch[0] ? "  |  " : "", patch);
+    } else {
+        snprintf(out, out_sz, "ROM: ext4 partition detected");
+    }
+}
+
+static void update_profile_styles(int is_sd) {
+    lv_obj_t **btns = is_sd ? sd_prof_btns : usb_prof_btns;
+    lv_obj_t **lbls = is_sd ? sd_prof_lbls : usb_prof_lbls;
+    int sel = is_sd ? sd_profile_idx : usb_profile_idx;
+    for (int i = 0; i < 4; i++) {
+        if (!btns[i] || !lbls[i]) continue;
+        int active = (i == sel);
+        lv_obj_set_style_bg_color(btns[i], lv_color_hex(active ? COL_PRIMARY_CONT : COL_SURFACE_HIGH), 0);
+        lv_obj_set_style_radius(btns[i], active ? 40 : 18, 0);
+        lv_obj_set_style_text_color(lbls[i], lv_color_hex(active ? COL_ON_PRIMARY_CONT : COL_TEXT_MED), 0);
+    }
+}
+
+static void refresh_profiles(int is_sd) {
+    const char *usb_parts[4] = { "sda4", "sda5", "sda6", "sda7" };
+    const char *sd_parts[4]  = { "mmcblk1p4", "mmcblk1p5", "mmcblk1p6", "mmcblk1p7" };
+    const char **parts = is_sd ? sd_parts : usb_parts;
+    int *avail = is_sd ? sd_profile_avail : usb_profile_avail;
+    lv_obj_t *row = is_sd ? sd_prof_row : usb_prof_row;
+    lv_obj_t **btns = is_sd ? sd_prof_btns : usb_prof_btns;
+    lv_obj_t **lbls = is_sd ? sd_prof_lbls : usb_prof_lbls;
+    int *sel = is_sd ? &sd_profile_idx : &usb_profile_idx;
+
+    int count = 0;
+    for (int i = 0; i < 4; i++) {
+        avail[i] = sysfs_block_exists(parts[i]);
+        if (avail[i]) count++;
+        if (btns[i]) {
+            if (avail[i]) {
+                lv_obj_remove_flag(btns[i], LV_OBJ_FLAG_HIDDEN);
+                char sz_p[96], sz_s[32], hum[24], txt[48];
+                snprintf(sz_p, sizeof(sz_p), "/sys/class/block/%s/size", parts[i]);
+                read_sysfs(sz_p, sz_s, sizeof(sz_s));
+                format_sectors_size(strtoull(sz_s, NULL, 10), hum, sizeof(hum));
+                snprintf(txt, sizeof(txt), "P%d (%s)", i + 4, hum);
+                if (lbls[i]) lv_label_set_text(lbls[i], txt);
+            } else {
+                lv_obj_add_flag(btns[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    }
+    if (!avail[*sel]) {
+        *sel = 0;
+        for (int i = 0; i < 4; i++) {
+            if (avail[i]) { *sel = i; break; }
+        }
+    }
+    if (row) {
+        if (count >= 2) lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+    }
+    update_profile_styles(is_sd);
 }
 
 /* ==================== Storage Scanning ==================== */
@@ -406,9 +709,12 @@ static void refresh_storage_list(void) {
             format_sectors_size(sec, human, sizeof(human));
             const char *tag = (strcmp(names[i], "sda1") == 0 || strcmp(names[i], "mmcblk1p1") == 0)
                                   ? " [SYS]"
-                                  : (strcmp(names[i], "sda2") == 0 ? " [VND]"
-                                     : (strcmp(names[i], "sda3") == 0 ? " [LOG]"
-                                        : (strcmp(names[i], "sda4") == 0 ? " [DATA]" : "")));
+                                  : ((strcmp(names[i], "sda2") == 0 || strcmp(names[i], "mmcblk1p2") == 0) ? " [VND]"
+                                     : ((strcmp(names[i], "sda3") == 0 || strcmp(names[i], "mmcblk1p3") == 0) ? " [LOG]"
+                                        : ((strcmp(names[i], "sda4") == 0 || strcmp(names[i], "mmcblk1p4") == 0) ? " [DATA P4]"
+                                           : ((strcmp(names[i], "sda5") == 0 || strcmp(names[i], "mmcblk1p5") == 0) ? " [DATA P5]"
+                                              : ((strcmp(names[i], "sda6") == 0 || strcmp(names[i], "mmcblk1p6") == 0) ? " [DATA P6]"
+                                                 : ((strcmp(names[i], "sda7") == 0 || strcmp(names[i], "mmcblk1p7") == 0) ? " [DATA P7]" : ""))))));
             int is_part = (strncmp(names[i], "sd", 2) == 0 && strlen(names[i]) > 3) ||
                           (strstr(names[i], "p") != NULL);
             if (pos < sizeof(out) - 96) {
@@ -535,18 +841,19 @@ static void render_kmsg_view(void) {
 /* ==================== UI Event Callbacks ==================== */
 
 static void switch_tab(int idx) {
-    static const char *titles[4] = { "USBoot", "Storage", "Kernel Logs", "Settings" };
+    static const char *titles[5] = { "USBoot", "Storage", "Labs", "Kernel Logs", "Settings" };
     active_tab = idx;
     if (lbl_appbar_title) lv_label_set_text(lbl_appbar_title, titles[idx]);
 
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         if (pages[i]) {
             if (i == idx) lv_obj_remove_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
             else lv_obj_add_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
         }
-        lv_color_t c = lv_color_hex(i == idx ? COL_PRIMARY : COL_TEXT_MED);
-        if (nav_icons[i]) lv_obj_set_style_text_color(nav_icons[i], c, 0);
-        if (nav_labels[i]) lv_obj_set_style_text_color(nav_labels[i], c, 0);
+        lv_color_t ic = lv_color_hex(i == idx ? COL_ON_PRIMARY_CONT : COL_TEXT_MED);
+        lv_color_t lc = lv_color_hex(i == idx ? COL_TEXT_HIGH : COL_TEXT_MED);
+        if (nav_icons[i]) lv_obj_set_style_text_color(nav_icons[i], ic, 0);
+        if (nav_labels[i]) lv_obj_set_style_text_color(nav_labels[i], lc, 0);
         if (nav_inds[i]) {
             if (i == idx) lv_obj_remove_flag(nav_inds[i], LV_OBJ_FLAG_HIDDEN);
             else lv_obj_add_flag(nav_inds[i], LV_OBJ_FLAG_HIDDEN);
@@ -554,9 +861,12 @@ static void switch_tab(int idx) {
     }
 
     if (idx == 1) {
+        refresh_battery_info();
         refresh_emmc_info(0);
         refresh_storage_list();
     } else if (idx == 2) {
+        refresh_battery_info();
+    } else if (idx == 3) {
         poll_kmsg_ui();
         logs_dirty = 1;
         render_kmsg_view();
@@ -566,14 +876,50 @@ static void switch_tab(int idx) {
 static void on_nav_event(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
-    if (idx < 0 || idx >= 4) return;
+    if (idx < 0 || idx >= 5) return;
 
     if (code == LV_EVENT_PRESSED) {
         if (nav_ripples[idx]) lv_obj_remove_flag(nav_ripples[idx], LV_OBJ_FLAG_HIDDEN);
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         if (nav_ripples[idx]) lv_obj_add_flag(nav_ripples[idx], LV_OBJ_FLAG_HIDDEN);
     } else if (code == LV_EVENT_CLICKED) {
+        haptic_pulse(18);
         switch_tab(idx);
+    }
+}
+
+static void on_btn_press_haptic(lv_event_t *e) {
+    (void)e;
+    haptic_pulse(16);
+}
+
+static void on_usb_profile_click(lv_event_t *e) {
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (idx >= 0 && idx < 4 && usb_profile_avail[idx]) {
+        haptic_pulse(16);
+        usb_profile_idx = idx;
+        update_profile_styles(0);
+        if (lbl_boot_msg) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "USB userdata profile selected: /dev/sda%d (P%d)", idx + 4, idx + 4);
+            lv_label_set_text(lbl_boot_msg, msg);
+            lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_TERTIARY), 0);
+        }
+    }
+}
+
+static void on_sd_profile_click(lv_event_t *e) {
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (idx >= 0 && idx < 4 && sd_profile_avail[idx]) {
+        haptic_pulse(16);
+        sd_profile_idx = idx;
+        update_profile_styles(1);
+        if (lbl_boot_msg) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "microSD userdata profile selected: /dev/mmcblk1p%d (P%d)", idx + 4, idx + 4);
+            lv_label_set_text(lbl_boot_msg, msg);
+            lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_TERTIARY), 0);
+        }
     }
 }
 
@@ -581,17 +927,20 @@ static void update_chip_styles(void) {
     for (int i = 0; i < 3; i++) {
         int active = (i == log_filter);
         lv_obj_set_style_bg_color(chip_btns[i],
-                                  lv_color_hex(active ? COL_PRIMARY : COL_APPBAR), 0);
-        lv_obj_set_style_border_color(chip_btns[i],
-                                      lv_color_hex(active ? COL_PRIMARY : COL_BORDER), 0);
+                                  lv_color_hex(active ? COL_PRIMARY_CONT : COL_SURFACE_HIGH), 0);
+        lv_obj_set_style_border_width(chip_btns[i], active ? 0 : 2, 0);
+        lv_obj_set_style_border_color(chip_btns[i], lv_color_hex(COL_BORDER), 0);
+        /* M3E connected segmented button: active morphs to full pill, inactive stays softer squircle */
+        lv_obj_set_style_radius(chip_btns[i], active ? 48 : 22, 0);
         lv_obj_set_style_text_color(chip_lbls[i],
-                                    lv_color_hex(active ? COL_TEXT_DARK : COL_TEXT_HIGH), 0);
+                                    lv_color_hex(active ? COL_ON_PRIMARY_CONT : COL_TEXT_MED), 0);
     }
 }
 
 static void on_chip_click(lv_event_t *e) {
     int f = (int)(intptr_t)lv_event_get_user_data(e);
     if (f >= 0 && f < 3) {
+        haptic_pulse(15);
         log_filter = f;
         update_chip_styles();
         logs_dirty = 1;
@@ -599,13 +948,25 @@ static void on_chip_click(lv_event_t *e) {
     }
 }
 
+static void on_normal_boot(lv_event_t *e) {
+    (void)e;
+    haptic_pulse(32);
+    lv_label_set_text(lbl_boot_msg, "Continuing normal boot from internal eMMC...");
+    lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_SECONDARY), 0);
+    action = 7;
+}
+
 static void on_usb_boot(lv_event_t *e) {
     (void)e;
     if (sysfs_block_exists("sda1")) {
-        lv_label_set_text(lbl_boot_msg, "Booting LineageOS from USB (/dev/sda1)...");
+        haptic_pulse(32);
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Booting USB (/dev/sda1 + data /dev/sda%d)...", usb_profile_idx + 4);
+        lv_label_set_text(lbl_boot_msg, msg);
         lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_SECONDARY), 0);
         action = 1;
     } else {
+        haptic_pulse(10);
         lv_label_set_text(lbl_boot_msg, "USB drive not found (/dev/sda1 missing). Connect OTG drive.");
         lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_ERROR), 0);
     }
@@ -614,10 +975,14 @@ static void on_usb_boot(lv_event_t *e) {
 static void on_sd_boot(lv_event_t *e) {
     (void)e;
     if (sysfs_block_exists("mmcblk1p1")) {
-        lv_label_set_text(lbl_boot_msg, "Booting from microSD (/dev/mmcblk1p1)...");
+        haptic_pulse(32);
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Booting microSD (/dev/mmcblk1p1 + data /dev/mmcblk1p%d)...", sd_profile_idx + 4);
+        lv_label_set_text(lbl_boot_msg, msg);
         lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_SECONDARY), 0);
         action = 2;
     } else {
+        haptic_pulse(10);
         lv_label_set_text(lbl_boot_msg, "microSD not found (/dev/mmcblk1p1 missing). Insert card.");
         lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_ERROR), 0);
     }
@@ -687,11 +1052,13 @@ static void on_pc_stream_boot(lv_event_t *e) {
         lv_obj_set_style_text_color(lbl_pc_status, lv_color_hex(COL_SECONDARY), 0);
     }
     if (pc_stream_connect_and_attach(PC_STREAM_HOST_IP, PC_STREAM_PORT, msg, sizeof(msg)) == 0) {
+        haptic_pulse(32);
         pc_send_ui_log("PC Stream connected & loop0/1/2 attached. Booting /init.real...");
         lv_label_set_text(lbl_boot_msg, "PC Stream connected! Booting LineageOS from PC...");
         lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_SECONDARY), 0);
         action = 6;
     } else {
+        haptic_pulse(10);
         pc_send_ui_log(msg);
         lv_label_set_text(lbl_boot_msg, msg);
         lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_ERROR), 0);
@@ -700,57 +1067,258 @@ static void on_pc_stream_boot(lv_event_t *e) {
 
 static void on_rescan(lv_event_t *e) {
     (void)e;
+    refresh_battery_info();
     refresh_emmc_info(!skip_emmc);
     refresh_storage_list();
+    refresh_profiles(0);
+    refresh_profiles(1);
 }
 
-static void on_fastboot(lv_event_t *e) { (void)e; action = 3; }
-static void on_recovery(lv_event_t *e) { (void)e; action = 4; }
-static void on_poweroff(lv_event_t *e) { (void)e; action = 5; }
+static void on_fastboot(lv_event_t *e) { (void)e; haptic_pulse(28); action = 3; }
+static void on_recovery(lv_event_t *e) { (void)e; haptic_pulse(28); action = 4; }
+static void on_poweroff(lv_event_t *e) { (void)e; haptic_pulse(28); action = 5; }
 
 static void on_auto_sw(lv_event_t *e) {
+    haptic_pulse(20);
     auto_boot = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
 }
 
 static void on_emmc_sw(lv_event_t *e) {
+    haptic_pulse(20);
     skip_emmc = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
     refresh_emmc_info(0);
 }
 
 static void on_liveboot_sw(lv_event_t *e) {
+    haptic_pulse(20);
     liveboot_enabled = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
 }
 
-/* ==================== MD2 Widget Builders (Large High-DPI Scale) ==================== */
+static void on_haptics_sw(lv_event_t *e) {
+    haptics_enabled = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    if (haptics_enabled) haptic_pulse(22);
+}
 
-static lv_obj_t *make_md2_card(lv_obj_t *parent, uint32_t bg_hex) {
+static void on_cpu_boost_sw(lv_event_t *e) {
+    haptic_pulse(20);
+    cpu_boost_enabled = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    if (lbl_labs_msg) {
+        lv_label_set_text(lbl_labs_msg,
+                          cpu_boost_enabled ? "CPU Performance Boost enabled (faster Android boot)."
+                                            : "CPU Performance Boost disabled (default governor).");
+    }
+}
+
+static void on_usb_kick_click(lv_event_t *e) {
+    (void)e;
+    haptic_pulse(24);
+    /* Re-probe SCSI hosts & refresh storage */
+    DIR *d = opendir("/sys/class/scsi_host");
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (strncmp(de->d_name, "host", 4) == 0) {
+                char sp[128];
+                snprintf(sp, sizeof(sp), "/sys/class/scsi_host/%s/scan", de->d_name);
+                int fd = open(sp, O_WRONLY);
+                if (fd >= 0) {
+                    (void)write(fd, "- - -\n", 6);
+                    close(fd);
+                }
+            }
+        }
+        closedir(d);
+    }
+    refresh_storage_list();
+    refresh_profiles(0);
+    refresh_profiles(1);
+    if (lbl_labs_msg) {
+        lv_label_set_text(lbl_labs_msg, "Triggered SCSI/USB bus rescan & refreshed partitions.");
+    }
+}
+
+static void update_ram_sz_styles(void) {
+    for (int i = 0; i < 3; i++) {
+        if (!ram_sz_btns[i] || !ram_sz_lbls[i]) continue;
+        int active = (i == ram_data_idx);
+        lv_obj_set_style_bg_color(ram_sz_btns[i],
+                                  lv_color_hex(active ? COL_PRIMARY_CONT : COL_SURFACE_HIGH), 0);
+        lv_obj_set_style_radius(ram_sz_btns[i], active ? 42 : 18, 0);
+        lv_obj_set_style_text_color(ram_sz_lbls[i],
+                                    lv_color_hex(active ? COL_ON_PRIMARY_CONT : COL_TEXT_MED), 0);
+    }
+}
+
+static void on_ram_sz_click(lv_event_t *e) {
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (idx >= 0 && idx < 3) {
+        haptic_pulse(16);
+        ram_data_idx = idx;
+        update_ram_sz_styles();
+    }
+}
+
+static void on_ram_progress(int pct, const char *stage, uint64_t done_bytes,
+                            uint64_t total_bytes, double mbps) {
+    if (bar_ram_prog) {
+        lv_bar_set_value(bar_ram_prog, pct, LV_ANIM_OFF);
+    }
+    if (lbl_ram_status) {
+        char buf[160];
+        if (mbps > 0.05) {
+            snprintf(buf, sizeof(buf), "Streaming %s: %llu / %llu MB  (%d%%  |  %.1f MB/s)",
+                     stage,
+                     (unsigned long long)(done_bytes / (1024ULL * 1024ULL)),
+                     (unsigned long long)(total_bytes / (1024ULL * 1024ULL)),
+                     pct, mbps);
+        } else {
+            snprintf(buf, sizeof(buf), "Finalizing %s in RAM (%d%%)...", stage, pct);
+        }
+        lv_label_set_text(lbl_ram_status, buf);
+        lv_obj_set_style_text_color(lbl_ram_status, lv_color_hex(COL_PRIMARY), 0);
+    }
+    /* Force immediate framebuffer repaint from inside button callback */
+    lv_refr_now(NULL);
+}
+
+static void on_ram_load_click(lv_event_t *e) {
+    (void)e;
+    if (ram_loaded) {
+        haptic_pulse(16);
+        if (lbl_ram_status) {
+            lv_label_set_text(lbl_ram_status, "Already loaded in RAM! Unplug USB & tap Boot from RAM.");
+        }
+        return;
+    }
+
+    char msg[192];
+    if (!pc_net_ready) {
+        if (lbl_ram_status) {
+            lv_label_set_text(lbl_ram_status, "Starting USB RNDIS (192.168.42.2)...");
+            lv_obj_set_style_text_color(lbl_ram_status, lv_color_hex(COL_TERTIARY), 0);
+            lv_refr_now(NULL);
+        }
+        if (pc_stream_setup_usb_net(msg, sizeof(msg)) < 0) {
+            haptic_pulse(10);
+            if (lbl_ram_status) {
+                lv_label_set_text(lbl_ram_status, msg);
+                lv_obj_set_style_text_color(lbl_ram_status, lv_color_hex(COL_ERROR), 0);
+            }
+            return;
+        }
+        pc_net_ready = 1;
+        if (lbl_pc_status) {
+            lv_label_set_text(lbl_pc_status, msg);
+            lv_obj_set_style_text_color(lbl_pc_status, lv_color_hex(COL_SECONDARY), 0);
+        }
+    }
+
+    if (bar_ram_prog) {
+        lv_obj_remove_flag(bar_ram_prog, LV_OBJ_FLAG_HIDDEN);
+        lv_bar_set_value(bar_ram_prog, 0, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(bar_ram_prog, lv_color_hex(COL_PRIMARY), LV_PART_INDICATOR);
+    }
+    if (lbl_ram_status) {
+        lv_label_set_text(lbl_ram_status, "Connecting to PC Server (192.168.42.1:10809)...");
+        lv_obj_set_style_text_color(lbl_ram_status, lv_color_hex(COL_TERTIARY), 0);
+    }
+    lv_refr_now(NULL);
+
+    static const uint32_t ram_data_mb[3] = { 512, 1024, 1536 };
+    if (pc_stream_load_to_ram(PC_STREAM_HOST_IP, PC_STREAM_PORT,
+                              ram_data_mb[ram_data_idx], on_ram_progress,
+                              msg, sizeof(msg)) == 0) {
+        ram_loaded = 1;
+        /* Distinct double haptic pulse: safe to unplug USB cable! */
+        haptic_pulse(60);
+        usleep(110000);
+        haptic_pulse(60);
+
+        if (bar_ram_prog) {
+            lv_bar_set_value(bar_ram_prog, 100, LV_ANIM_OFF);
+            lv_obj_set_style_bg_color(bar_ram_prog, lv_color_hex(COL_SECONDARY), LV_PART_INDICATOR);
+        }
+        if (lbl_ram_status) {
+            lv_label_set_text(lbl_ram_status, msg);
+            lv_obj_set_style_text_color(lbl_ram_status, lv_color_hex(COL_SECONDARY), 0);
+        }
+        if (ram_unplug_banner) lv_obj_remove_flag(ram_unplug_banner, LV_OBJ_FLAG_HIDDEN);
+        if (btn_ram_boot) lv_obj_remove_flag(btn_ram_boot, LV_OBJ_FLAG_HIDDEN);
+        if (btn_ram_load) lv_obj_add_flag(btn_ram_load, LV_OBJ_FLAG_HIDDEN);
+        refresh_battery_info();
+    } else {
+        haptic_pulse(10);
+        if (lbl_ram_status) {
+            lv_label_set_text(lbl_ram_status, msg);
+            lv_obj_set_style_text_color(lbl_ram_status, lv_color_hex(COL_ERROR), 0);
+        }
+    }
+}
+
+static void on_ram_boot_click(lv_event_t *e) {
+    (void)e;
+    if (!ram_loaded) return;
+    haptic_pulse(32);
+    /* Keep pc_net_ready active so UDP kmsg/logcat still streams if USB stays plugged in for debugging
+     * (when unplugged, non-blocking UDP sendto drops packets harmlessly). */
+    pc_send_ui_log("RAM Boot handoff starting (loop0/1/2 in tmpfs). Booting /init.real...");
+    if (lbl_ram_status) {
+        lv_label_set_text(lbl_ram_status, "Booting Android from RAM...");
+    }
+    action = 8;
+}
+
+/* ==================== M3E Widget Builders (High-DPI + Shape Morph) ==================== */
+
+static lv_style_transition_dsc_t g_m3e_btn_tr;
+static int g_m3e_tr_inited = 0;
+
+static void init_m3e_transitions(void) {
+    if (g_m3e_tr_inited) return;
+    static const lv_style_prop_t props[] = {
+        LV_STYLE_RADIUS,
+        LV_STYLE_BG_OPA,
+        LV_STYLE_PROP_INV
+    };
+    /* Smooth clamped ease-out shape morph (never overshoots to 0!) */
+    lv_style_transition_dsc_init(&g_m3e_btn_tr, props, lv_anim_path_ease_out, 150, 0, NULL);
+    g_m3e_tr_inited = 1;
+}
+
+static lv_obj_t *make_m3e_card(lv_obj_t *parent, uint32_t bg_hex) {
     lv_obj_t *c = lv_obj_create(parent);
     lv_obj_set_width(c, lv_pct(100));
     lv_obj_set_height(c, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(c, lv_color_hex(bg_hex), 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(c, lv_color_hex(COL_BORDER), 0);
-    lv_obj_set_style_border_width(c, 2, 0);
-    lv_obj_set_style_radius(c, 26, 0);
-    lv_obj_set_style_pad_all(c, 36, 0);
+    lv_obj_set_style_border_width(c, 0, 0);
+    lv_obj_set_style_radius(c, 38, 0);
+    lv_obj_set_style_pad_all(c, 38, 0);
     lv_obj_set_style_pad_row(c, 22, 0);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
     lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
     return c;
 }
 
-static lv_obj_t *make_md2_btn(lv_obj_t *parent, const char *txt,
+static lv_obj_t *make_m3e_btn(lv_obj_t *parent, const char *txt,
                               uint32_t bg_hex, uint32_t fg_hex, uint32_t border_hex,
                               const lv_font_t *font, lv_event_cb_t cb, int h, lv_obj_t **out_lbl) {
+    init_m3e_transitions();
     lv_obj_t *b = lv_button_create(parent);
     lv_obj_set_width(b, lv_pct(100));
     lv_obj_set_height(b, h);
     lv_obj_set_style_bg_color(b, lv_color_hex(bg_hex), 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_90, LV_STATE_PRESSED);
     lv_obj_set_style_border_color(b, lv_color_hex(border_hex), 0);
     lv_obj_set_style_border_width(b, border_hex ? 3 : 0, 0);
-    lv_obj_set_style_radius(b, 20, 0);
+    /* M3E signature: full pill at rest (h/2) -> rounded square (24px) on press */
+    lv_obj_set_style_radius(b, h / 2, 0);
+    lv_obj_set_style_radius(b, 24, LV_STATE_PRESSED);
+    lv_obj_set_style_transition(b, &g_m3e_btn_tr, 0);
+    lv_obj_set_style_transition(b, &g_m3e_btn_tr, LV_STATE_PRESSED);
     lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_add_event_cb(b, on_btn_press_haptic, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *l = lv_label_create(b);
@@ -760,6 +1328,53 @@ static lv_obj_t *make_md2_btn(lv_obj_t *parent, const char *txt,
     lv_obj_center(l);
     if (out_lbl) *out_lbl = l;
     return b;
+}
+
+static lv_obj_t *make_profile_row(lv_obj_t *parent, lv_obj_t *btns[4], lv_obj_t *lbls[4], lv_event_cb_t cb) {
+    init_m3e_transitions();
+    lv_obj_t *wrap = lv_obj_create(parent);
+    lv_obj_set_width(wrap, lv_pct(100));
+    lv_obj_set_height(wrap, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(wrap, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(wrap, 0, 0);
+    lv_obj_set_style_pad_all(wrap, 0, 0);
+    lv_obj_set_style_pad_row(wrap, 12, 0);
+    lv_obj_set_flex_flow(wrap, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(wrap, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *hdr = lv_label_create(wrap);
+    lv_label_set_text(hdr, "Userdata Profile (Dualboot)");
+    lv_obj_set_style_text_font(hdr, &roboto_22, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(COL_TEXT_MED), 0);
+
+    lv_obj_t *row = lv_obj_create(wrap);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    for (int i = 0; i < 4; i++) {
+        btns[i] = lv_button_create(row);
+        lv_obj_set_height(btns[i], 82);
+        lv_obj_set_flex_grow(btns[i], 1);
+        lv_obj_set_style_radius(btns[i], 18, 0);
+        lv_obj_set_style_transition(btns[i], &g_m3e_btn_tr, 0);
+        lv_obj_set_style_shadow_width(btns[i], 0, 0);
+        lv_obj_add_event_cb(btns[i], cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        lbls[i] = lv_label_create(btns[i]);
+        lv_label_set_text(lbls[i], "P4");
+        lv_obj_set_style_text_font(lbls[i], &roboto_22, 0);
+        lv_obj_center(lbls[i]);
+        lv_obj_add_flag(btns[i], LV_OBJ_FLAG_HIDDEN);
+    }
+
+    lv_obj_add_flag(wrap, LV_OBJ_FLAG_HIDDEN);
+    return wrap;
 }
 
 static lv_obj_t *make_setting_row(lv_obj_t *card, const char *title, const char *sub,
@@ -798,16 +1413,19 @@ static lv_obj_t *make_setting_row(lv_obj_t *card, const char *title, const char 
     lv_obj_set_width(ls, lv_pct(100));
 
     lv_obj_t *sw = lv_switch_create(row);
-    lv_obj_set_size(sw, 144, 76);
-    lv_obj_set_style_bg_color(sw, lv_color_hex(0x4A4A4A), LV_PART_MAIN);
+    lv_obj_set_size(sw, 148, 80);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(COL_SURFACE_HIGHEST), LV_PART_MAIN);
+    lv_obj_set_style_border_color(sw, lv_color_hex(COL_BORDER), LV_PART_MAIN);
+    lv_obj_set_style_border_width(sw, 3, LV_PART_MAIN);
     lv_obj_set_style_bg_color(sw, lv_color_hex(COL_PRIMARY), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(sw, lv_color_hex(0xE8E8E8), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(COL_TEXT_MED), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(COL_ON_PRIMARY), LV_PART_KNOB | LV_STATE_CHECKED);
     if (checked) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, NULL);
     return sw;
 }
 
-/* ==================== UI Construction ==================== */
+/* ==================== UI Construction (Material 3 Expressive) ==================== */
 
 static void build_ui(lv_display_t *disp) {
     int32_t scr_w = lv_display_get_horizontal_resolution(disp);
@@ -816,7 +1434,7 @@ static void build_ui(lv_display_t *disp) {
     if (scr_h <= 0) scr_h = 2160;
 
     const int32_t appbar_h = 156;
-    const int32_t navbar_h = 188;
+    const int32_t navbar_h = 196;
     const int32_t body_h = scr_h - appbar_h - navbar_h;
 
     lv_obj_t *scr = lv_screen_active();
@@ -824,11 +1442,11 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* ---- Top AppBar ---- */
+    /* ---- Seamless M3E Top App Bar ---- */
     lv_obj_t *appbar = lv_obj_create(scr);
     lv_obj_set_pos(appbar, 0, 0);
     lv_obj_set_size(appbar, scr_w, appbar_h);
-    lv_obj_set_style_bg_color(appbar, lv_color_hex(COL_APPBAR), 0);
+    lv_obj_set_style_bg_color(appbar, lv_color_hex(COL_BG), 0);
     lv_obj_set_style_bg_opa(appbar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(appbar, 0, 0);
     lv_obj_set_style_radius(appbar, 0, 0);
@@ -842,23 +1460,47 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_style_text_color(lbl_appbar_title, lv_color_hex(COL_TEXT_HIGH), 0);
     lv_obj_align(lbl_appbar_title, LV_ALIGN_LEFT_MID, 0, 0);
 
-    lv_obj_t *pill = lv_obj_create(appbar);
+    lv_obj_t *pill_row = lv_obj_create(appbar);
+    lv_obj_set_size(pill_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(pill_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(pill_row, 0, 0);
+    lv_obj_set_style_pad_all(pill_row, 0, 0);
+    lv_obj_set_style_pad_column(pill_row, 14, 0);
+    lv_obj_set_flex_flow(pill_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(pill_row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_align(pill_row, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_remove_flag(pill_row, LV_OBJ_FLAG_SCROLLABLE);
+
+    batt_pill_obj = lv_obj_create(pill_row);
+    lv_obj_set_size(batt_pill_obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(batt_pill_obj, lv_color_hex(COL_SECONDARY_CONT), 0);
+    lv_obj_set_style_border_width(batt_pill_obj, 0, 0);
+    lv_obj_set_style_radius(batt_pill_obj, 36, 0);
+    lv_obj_set_style_pad_hor(batt_pill_obj, 26, 0);
+    lv_obj_set_style_pad_ver(batt_pill_obj, 14, 0);
+    lv_obj_remove_flag(batt_pill_obj, LV_OBJ_FLAG_SCROLLABLE);
+
+    lbl_batt_pill = lv_label_create(batt_pill_obj);
+    lv_label_set_text(lbl_batt_pill, "--%");
+    lv_obj_set_style_text_font(lbl_batt_pill, &roboto_28, 0);
+    lv_obj_set_style_text_color(lbl_batt_pill, lv_color_hex(COL_ON_SEC_CONT), 0);
+
+    lv_obj_t *pill = lv_obj_create(pill_row);
     lv_obj_set_size(pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(pill, lv_color_hex(COL_PRIMARY_BG), 0);
+    lv_obj_set_style_bg_color(pill, lv_color_hex(COL_PRIMARY_CONT), 0);
     lv_obj_set_style_border_width(pill, 0, 0);
-    lv_obj_set_style_radius(pill, 32, 0);
+    lv_obj_set_style_radius(pill, 36, 0);
     lv_obj_set_style_pad_hor(pill, 28, 0);
     lv_obj_set_style_pad_ver(pill, 14, 0);
-    lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_remove_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *pill_lbl = lv_label_create(pill);
-    lv_label_set_text(pill_lbl, "vince  |  OTG");
+    lv_label_set_text(pill_lbl, "vince  |  M3E");
     lv_obj_set_style_text_font(pill_lbl, &roboto_28, 0);
-    lv_obj_set_style_text_color(pill_lbl, lv_color_hex(COL_PRIMARY), 0);
+    lv_obj_set_style_text_color(pill_lbl, lv_color_hex(COL_ON_PRIMARY_CONT), 0);
 
-    /* ---- 4 Page Containers ---- */
-    for (int i = 0; i < 4; i++) {
+    /* ---- 5 Page Containers (Boot, Storage, Labs, Logs, Settings) ---- */
+    for (int i = 0; i < 5; i++) {
         pages[i] = lv_obj_create(scr);
         lv_obj_set_pos(pages[i], 0, appbar_h);
         lv_obj_set_size(pages[i], scr_w, body_h);
@@ -866,14 +1508,16 @@ static void build_ui(lv_display_t *disp) {
         lv_obj_set_style_bg_opa(pages[i], LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(pages[i], 0, 0);
         lv_obj_set_style_radius(pages[i], 0, 0);
-        lv_obj_set_style_pad_all(pages[i], 32, 0);
-        lv_obj_set_style_pad_row(pages[i], 28, 0);
+        lv_obj_set_style_pad_hor(pages[i], 32, 0);
+        lv_obj_set_style_pad_top(pages[i], 12, 0);
+        lv_obj_set_style_pad_bottom(pages[i], 32, 0);
+        lv_obj_set_style_pad_row(pages[i], 24, 0);
         lv_obj_set_flex_flow(pages[i], LV_FLEX_FLOW_COLUMN);
         if (i != 0) lv_obj_add_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
     }
 
     /* ==================== PAGE 0: BOOT ==================== */
-    lv_obj_t *c_emmc = make_md2_card(pages[0], COL_CARD);
+    lv_obj_t *c_emmc = make_m3e_card(pages[0], COL_SURFACE_LOW);
     lv_obj_t *emmc_hdr = lv_obj_create(c_emmc);
     lv_obj_set_width(emmc_hdr, lv_pct(100));
     lv_obj_set_height(emmc_hdr, LV_SIZE_CONTENT);
@@ -900,8 +1544,29 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_style_text_color(lbl_emmc_summary, lv_color_hex(COL_TEXT_MED), 0);
     lv_obj_set_width(lbl_emmc_summary, lv_pct(100));
 
+    make_m3e_btn(c_emmc, LV_SYMBOL_PLAY "  CONTINUE NORMAL BOOT",
+                 COL_SECONDARY_CONT, COL_ON_SEC_CONT, 0, &roboto_28, on_normal_boot, 114, NULL);
+
+    /* PC Stream Mode Card (Featured Hero Card on top for fast access!) */
+    lv_obj_t *c_pc = make_m3e_card(pages[0], COL_SURFACE);
+    lv_obj_t *pc_t = lv_label_create(c_pc);
+    lv_label_set_text(pc_t, LV_SYMBOL_WIFI "  PC Stream (No Disk)");
+    lv_obj_set_style_text_font(pc_t, &roboto_40, 0);
+    lv_obj_set_style_text_color(pc_t, lv_color_hex(COL_PRIMARY), 0);
+
+    lbl_pc_status = lv_label_create(c_pc);
+    lv_label_set_text(lbl_pc_status, "USB RNDIS: Off — tap Enable USB Net, then run PC Studio");
+    lv_obj_set_style_text_font(lbl_pc_status, &roboto_28, 0);
+    lv_obj_set_style_text_color(lbl_pc_status, lv_color_hex(COL_TEXT_MED), 0);
+    lv_obj_set_width(lbl_pc_status, lv_pct(100));
+
+    make_m3e_btn(c_pc, "ENABLE USB NET (192.168.42.2)",
+                 COL_SECONDARY_CONT, COL_ON_SEC_CONT, 0, &roboto_28, on_pc_net, 114, NULL);
+    make_m3e_btn(c_pc, "BOOT FROM PC STREAM",
+                 COL_PRIMARY, COL_ON_PRIMARY, 0, &roboto_40, on_pc_stream_boot, 140, NULL);
+
     /* USB Boot Card */
-    lv_obj_t *c_usb = make_md2_card(pages[0], COL_CARD);
+    lv_obj_t *c_usb = make_m3e_card(pages[0], COL_SURFACE_LOW);
     lv_obj_t *usb_t = lv_label_create(c_usb);
     lv_label_set_text(usb_t, LV_SYMBOL_USB "  USB OTG Boot");
     lv_obj_set_style_text_font(usb_t, &roboto_40, 0);
@@ -913,11 +1578,20 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_style_text_color(lbl_usb_status, lv_color_hex(COL_TEXT_MED), 0);
     lv_obj_set_width(lbl_usb_status, lv_pct(100));
 
-    btn_usb = make_md2_btn(c_usb, "BOOT USB (/dev/sda1)",
-                           COL_BTN_OFF, COL_TEXT_MED, 0, &roboto_40, on_usb_boot, 138, &lbl_btn_usb);
+    lbl_usb_rom = lv_label_create(c_usb);
+    lv_label_set_text(lbl_usb_rom, "");
+    lv_obj_set_style_text_font(lbl_usb_rom, &roboto_28, 0);
+    lv_obj_set_style_text_color(lbl_usb_rom, lv_color_hex(COL_TERTIARY), 0);
+    lv_obj_set_width(lbl_usb_rom, lv_pct(100));
+    lv_obj_add_flag(lbl_usb_rom, LV_OBJ_FLAG_HIDDEN);
+
+    usb_prof_row = make_profile_row(c_usb, usb_prof_btns, usb_prof_lbls, on_usb_profile_click);
+
+    btn_usb = make_m3e_btn(c_usb, "BOOT USB (/dev/sda1)",
+                           COL_BTN_OFF, COL_TEXT_MED, 0, &roboto_40, on_usb_boot, 134, &lbl_btn_usb);
 
     /* microSD Boot Card */
-    lv_obj_t *c_sd = make_md2_card(pages[0], COL_CARD);
+    lv_obj_t *c_sd = make_m3e_card(pages[0], COL_SURFACE_LOW);
     lv_obj_t *sd_t = lv_label_create(c_sd);
     lv_label_set_text(sd_t, LV_SYMBOL_SD_CARD "  microSD Boot");
     lv_obj_set_style_text_font(sd_t, &roboto_40, 0);
@@ -929,37 +1603,41 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_style_text_color(lbl_sd_status, lv_color_hex(COL_TEXT_MED), 0);
     lv_obj_set_width(lbl_sd_status, lv_pct(100));
 
-    btn_sd = make_md2_btn(c_sd, "BOOT SD (/dev/mmcblk1p1)",
-                          COL_BTN_OFF, COL_TEXT_MED, 0, &roboto_40, on_sd_boot, 138, &lbl_btn_sd);
+    lbl_sd_rom = lv_label_create(c_sd);
+    lv_label_set_text(lbl_sd_rom, "");
+    lv_obj_set_style_text_font(lbl_sd_rom, &roboto_28, 0);
+    lv_obj_set_style_text_color(lbl_sd_rom, lv_color_hex(COL_TERTIARY), 0);
+    lv_obj_set_width(lbl_sd_rom, lv_pct(100));
+    lv_obj_add_flag(lbl_sd_rom, LV_OBJ_FLAG_HIDDEN);
 
-    /* PC Stream Mode Card (Diskless USB RNDIS + FUSE + Loopback) */
-    lv_obj_t *c_pc = make_md2_card(pages[0], COL_CARD);
-    lv_obj_t *pc_t = lv_label_create(c_pc);
-    lv_label_set_text(pc_t, LV_SYMBOL_WIFI "  PC Stream (No Disk)");
-    lv_obj_set_style_text_font(pc_t, &roboto_40, 0);
-    lv_obj_set_style_text_color(pc_t, lv_color_hex(COL_TEXT_HIGH), 0);
+    sd_prof_row = make_profile_row(c_sd, sd_prof_btns, sd_prof_lbls, on_sd_profile_click);
 
-    lbl_pc_status = lv_label_create(c_pc);
-    lv_label_set_text(lbl_pc_status, "USB RNDIS: Off — tap Enable USB Net, then run PC CLI");
-    lv_obj_set_style_text_font(lbl_pc_status, &roboto_28, 0);
-    lv_obj_set_style_text_color(lbl_pc_status, lv_color_hex(COL_TEXT_MED), 0);
-    lv_obj_set_width(lbl_pc_status, lv_pct(100));
-
-    make_md2_btn(c_pc, "ENABLE USB NET (192.168.42.2)",
-                 COL_APPBAR, COL_PRIMARY, COL_PRIMARY, &roboto_28, on_pc_net, 112, NULL);
-    make_md2_btn(c_pc, "BOOT FROM PC STREAM",
-                 COL_SECONDARY, COL_TEXT_DARK, 0, &roboto_40, on_pc_stream_boot, 138, NULL);
+    btn_sd = make_m3e_btn(c_sd, "BOOT SD (/dev/mmcblk1p1)",
+                          COL_BTN_OFF, COL_TEXT_MED, 0, &roboto_40, on_sd_boot, 134, &lbl_btn_sd);
 
     /* Status Bar Card */
-    lv_obj_t *c_stat = make_md2_card(pages[0], COL_APPBAR);
+    lv_obj_t *c_stat = make_m3e_card(pages[0], COL_SURFACE_HIGH);
     lbl_boot_msg = lv_label_create(c_stat);
-    lv_label_set_text(lbl_boot_msg, "Ready. Connect a bootable USB drive or tap a boot target.");
+    lv_label_set_text(lbl_boot_msg, "Ready. Connect a bootable USB drive or start PC Stream.");
     lv_obj_set_style_text_font(lbl_boot_msg, &roboto_28, 0);
     lv_obj_set_style_text_color(lbl_boot_msg, lv_color_hex(COL_TEXT_HIGH), 0);
     lv_obj_set_width(lbl_boot_msg, lv_pct(100));
 
     /* ==================== PAGE 1: STORAGE ==================== */
-    lv_obj_t *c_st_emmc = make_md2_card(pages[1], COL_CARD);
+    lv_obj_t *c_st_batt = make_m3e_card(pages[1], COL_SURFACE_LOW);
+    lv_obj_t *st_batt_t = lv_label_create(c_st_batt);
+    lv_label_set_text(st_batt_t, LV_SYMBOL_BATTERY_FULL "  Battery & Device");
+    lv_obj_set_style_text_font(st_batt_t, &roboto_40, 0);
+    lv_obj_set_style_text_color(st_batt_t, lv_color_hex(COL_SECONDARY), 0);
+
+    lbl_batt_detail = lv_label_create(c_st_batt);
+    lv_label_set_text(lbl_batt_detail, "Reading power_supply/battery...");
+    lv_obj_set_style_text_font(lbl_batt_detail, &roboto_28, 0);
+    lv_obj_set_style_text_color(lbl_batt_detail, lv_color_hex(COL_TEXT_HIGH), 0);
+    lv_obj_set_style_text_line_space(lbl_batt_detail, 8, 0);
+    lv_obj_set_width(lbl_batt_detail, lv_pct(100));
+
+    lv_obj_t *c_st_emmc = make_m3e_card(pages[1], COL_SURFACE_LOW);
     lv_obj_t *st_emmc_t = lv_label_create(c_st_emmc);
     lv_label_set_text(st_emmc_t, LV_SYMBOL_DRIVE "  mmcblk0 Health");
     lv_obj_set_style_text_font(st_emmc_t, &roboto_40, 0);
@@ -972,11 +1650,11 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_style_text_line_space(lbl_emmc_detail, 8, 0);
     lv_obj_set_width(lbl_emmc_detail, lv_pct(100));
 
-    lv_obj_t *c_st_blk = make_md2_card(pages[1], COL_CARD);
+    lv_obj_t *c_st_blk = make_m3e_card(pages[1], COL_SURFACE_LOW);
     lv_obj_t *st_blk_t = lv_label_create(c_st_blk);
     lv_label_set_text(st_blk_t, LV_SYMBOL_USB "  External Partitions");
     lv_obj_set_style_text_font(st_blk_t, &roboto_40, 0);
-    lv_obj_set_style_text_color(st_blk_t, lv_color_hex(COL_SECONDARY), 0);
+    lv_obj_set_style_text_color(st_blk_t, lv_color_hex(COL_TERTIARY), 0);
 
     lbl_block_list = lv_label_create(c_st_blk);
     lv_label_set_text(lbl_block_list, "Scanning /sys/class/block...");
@@ -990,29 +1668,155 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_style_text_font(lbl_scan_time, &roboto_28, 0);
     lv_obj_set_style_text_color(lbl_scan_time, lv_color_hex(COL_TEXT_MED), 0);
 
-    make_md2_btn(pages[1], LV_SYMBOL_REFRESH "  RESCAN STORAGE",
-                 COL_SECONDARY, COL_TEXT_DARK, 0, &roboto_40, on_rescan, 132, NULL);
+    make_m3e_btn(pages[1], LV_SYMBOL_REFRESH "  RESCAN STORAGE",
+                 COL_PRIMARY, COL_ON_PRIMARY, 0, &roboto_40, on_rescan, 134, NULL);
 
-    /* ==================== PAGE 2: LOGS ==================== */
-    lv_obj_remove_flag(pages[2], LV_OBJ_FLAG_SCROLLABLE);
+    /* ==================== PAGE 2: LABS (EXPERIMENTAL) ==================== */
+    lv_obj_t *c_ram = make_m3e_card(pages[2], COL_SURFACE);
+    lv_obj_t *ram_t = lv_label_create(c_ram);
+    lv_label_set_text(ram_t, LV_SYMBOL_CHARGE "  RAM Boot (Load & Unplug)");
+    lv_obj_set_style_text_font(ram_t, &roboto_40, 0);
+    lv_obj_set_style_text_color(ram_t, lv_color_hex(COL_PRIMARY), 0);
 
-    lv_obj_t *chip_row = lv_obj_create(pages[2]);
+    lv_obj_t *ram_sub = lv_label_create(c_ram);
+    lv_label_set_text(ram_sub, "Streams lite ROM into RAM via PC Stream, then lets you unplug USB completely.");
+    lv_obj_set_style_text_font(ram_sub, &roboto_28, 0);
+    lv_obj_set_style_text_color(ram_sub, lv_color_hex(COL_TEXT_MED), 0);
+    lv_obj_set_width(ram_sub, lv_pct(100));
+
+    lbl_ram_meminfo = lv_label_create(c_ram);
+    lv_label_set_text(lbl_ram_meminfo, "RAM: checking /proc/meminfo...");
+    lv_obj_set_style_text_font(lbl_ram_meminfo, &roboto_28, 0);
+    lv_obj_set_style_text_color(lbl_ram_meminfo, lv_color_hex(COL_TERTIARY), 0);
+    lv_obj_set_width(lbl_ram_meminfo, lv_pct(100));
+
+    lv_obj_t *ram_sz_hdr = lv_label_create(c_ram);
+    lv_label_set_text(ram_sz_hdr, "Virtual /data size in RAM (sparse):");
+    lv_obj_set_style_text_font(ram_sz_hdr, &roboto_22, 0);
+    lv_obj_set_style_text_color(ram_sz_hdr, lv_color_hex(COL_TEXT_MED), 0);
+
+    lv_obj_t *ram_sz_row = lv_obj_create(c_ram);
+    lv_obj_set_width(ram_sz_row, lv_pct(100));
+    lv_obj_set_height(ram_sz_row, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(ram_sz_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(ram_sz_row, 0, 0);
+    lv_obj_set_style_pad_all(ram_sz_row, 0, 0);
+    lv_obj_set_style_pad_column(ram_sz_row, 10, 0);
+    lv_obj_set_flex_flow(ram_sz_row, LV_FLEX_FLOW_ROW);
+    lv_obj_remove_flag(ram_sz_row, LV_OBJ_FLAG_SCROLLABLE);
+
+    const char *ram_sz_names[3] = { "512 MB", "1 GB", "1.5 GB" };
+    init_m3e_transitions();
+    for (int i = 0; i < 3; i++) {
+        ram_sz_btns[i] = lv_button_create(ram_sz_row);
+        lv_obj_set_height(ram_sz_btns[i], 84);
+        lv_obj_set_flex_grow(ram_sz_btns[i], 1);
+        lv_obj_set_style_radius(ram_sz_btns[i], 18, 0);
+        lv_obj_set_style_transition(ram_sz_btns[i], &g_m3e_btn_tr, 0);
+        lv_obj_set_style_shadow_width(ram_sz_btns[i], 0, 0);
+        lv_obj_add_event_cb(ram_sz_btns[i], on_ram_sz_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        ram_sz_lbls[i] = lv_label_create(ram_sz_btns[i]);
+        lv_label_set_text(ram_sz_lbls[i], ram_sz_names[i]);
+        lv_obj_set_style_text_font(ram_sz_lbls[i], &roboto_28, 0);
+        lv_obj_center(ram_sz_lbls[i]);
+    }
+    update_ram_sz_styles();
+
+    bar_ram_prog = lv_bar_create(c_ram);
+    lv_obj_set_width(bar_ram_prog, lv_pct(100));
+    lv_obj_set_height(bar_ram_prog, 24);
+    lv_bar_set_range(bar_ram_prog, 0, 100);
+    lv_bar_set_value(bar_ram_prog, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(bar_ram_prog, lv_color_hex(COL_SURFACE_HIGHEST), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar_ram_prog, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar_ram_prog, 12, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar_ram_prog, lv_color_hex(COL_PRIMARY), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(bar_ram_prog, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(bar_ram_prog, 12, LV_PART_INDICATOR);
+    lv_obj_add_flag(bar_ram_prog, LV_OBJ_FLAG_HIDDEN);
+
+    lbl_ram_status = lv_label_create(c_ram);
+    lv_label_set_text(lbl_ram_status, "Start usboot_stream.py with system-ram.img, vendor-ram.img, userdata-ram.img.");
+    lv_obj_set_style_text_font(lbl_ram_status, &roboto_28, 0);
+    lv_obj_set_style_text_color(lbl_ram_status, lv_color_hex(COL_TEXT_MED), 0);
+    lv_obj_set_width(lbl_ram_status, lv_pct(100));
+
+    /* Bright green Unplug Banner — revealed the instant RAM transfer hits 100% */
+    ram_unplug_banner = lv_obj_create(c_ram);
+    lv_obj_set_width(ram_unplug_banner, lv_pct(100));
+    lv_obj_set_height(ram_unplug_banner, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(ram_unplug_banner, lv_color_hex(0x0F5223), 0);
+    lv_obj_set_style_bg_opa(ram_unplug_banner, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(ram_unplug_banner, 3, 0);
+    lv_obj_set_style_border_color(ram_unplug_banner, lv_color_hex(COL_SECONDARY), 0);
+    lv_obj_set_style_radius(ram_unplug_banner, 28, 0);
+    lv_obj_set_style_pad_all(ram_unplug_banner, 28, 0);
+    lv_obj_set_style_pad_row(ram_unplug_banner, 10, 0);
+    lv_obj_set_flex_flow(ram_unplug_banner, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(ram_unplug_banner, LV_OBJ_FLAG_SCROLLABLE);
+
+    lbl_ram_unplug = lv_label_create(ram_unplug_banner);
+    lv_label_set_text(lbl_ram_unplug, LV_SYMBOL_OK "  SAFE TO UNPLUG USB CABLE NOW!");
+    lv_obj_set_style_text_font(lbl_ram_unplug, &roboto_40, 0);
+    lv_obj_set_style_text_color(lbl_ram_unplug, lv_color_hex(0xC4EED0), 0);
+    lv_obj_set_width(lbl_ram_unplug, lv_pct(100));
+
+    lv_obj_t *unplug_sub = lv_label_create(ram_unplug_banner);
+    lv_label_set_text(unplug_sub, "ROM is resident in RAM. Unplug your USB cable, then tap Boot from RAM below.");
+    lv_obj_set_style_text_font(unplug_sub, &roboto_28, 0);
+    lv_obj_set_style_text_color(unplug_sub, lv_color_hex(0xE7F8EC), 0);
+    lv_obj_set_width(unplug_sub, lv_pct(100));
+    lv_obj_add_flag(ram_unplug_banner, LV_OBJ_FLAG_HIDDEN);
+
+    btn_ram_load = make_m3e_btn(c_ram, LV_SYMBOL_DOWNLOAD "  LOAD ROM INTO RAM",
+                                COL_PRIMARY, COL_ON_PRIMARY, 0, &roboto_40, on_ram_load_click, 140, &lbl_btn_ram_load);
+
+    btn_ram_boot = make_m3e_btn(c_ram, LV_SYMBOL_PLAY "  BOOT FROM RAM NOW",
+                                COL_SECONDARY, 0x003919, 0, &roboto_40, on_ram_boot_click, 140, NULL);
+    lv_obj_add_flag(btn_ram_boot, LV_OBJ_FLAG_HIDDEN);
+
+    /* Experimental Hardware & Boot Tweaks Card */
+    lv_obj_t *c_exp = make_m3e_card(pages[2], COL_SURFACE_LOW);
+    lv_obj_t *exp_t = lv_label_create(c_exp);
+    lv_label_set_text(exp_t, LV_SYMBOL_SETTINGS "  Experimental Tweaks");
+    lv_obj_set_style_text_font(exp_t, &roboto_40, 0);
+    lv_obj_set_style_text_color(exp_t, lv_color_hex(COL_TERTIARY), 0);
+
+    make_setting_row(c_exp, "CPU boot boost",
+                     "Set performance governor on handoff",
+                     cpu_boost_enabled, on_cpu_boost_sw);
+
+    make_m3e_btn(c_exp, LV_SYMBOL_REFRESH "  USB / SCSI BUS KICK",
+                 COL_SECONDARY_CONT, COL_ON_SEC_CONT, 0, &roboto_28, on_usb_kick_click, 114, NULL);
+
+    lbl_labs_msg = lv_label_create(c_exp);
+    lv_label_set_text(lbl_labs_msg, "Experimental features may evolve — RAM Boot keeps internal eMMC untouched.");
+    lv_obj_set_style_text_font(lbl_labs_msg, &roboto_28, 0);
+    lv_obj_set_style_text_color(lbl_labs_msg, lv_color_hex(COL_TEXT_MED), 0);
+    lv_obj_set_width(lbl_labs_msg, lv_pct(100));
+
+    /* ==================== PAGE 3: LOGS ==================== */
+    lv_obj_remove_flag(pages[3], LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *chip_row = lv_obj_create(pages[3]);
     lv_obj_set_width(chip_row, lv_pct(100));
     lv_obj_set_height(chip_row, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(chip_row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(chip_row, 0, 0);
     lv_obj_set_style_pad_all(chip_row, 0, 0);
-    lv_obj_set_style_pad_column(chip_row, 20, 0);
+    lv_obj_set_style_pad_column(chip_row, 10, 0);
     lv_obj_set_flex_flow(chip_row, LV_FLEX_FLOW_ROW);
     lv_obj_remove_flag(chip_row, LV_OBJ_FLAG_SCROLLABLE);
 
     const char *chip_names[3] = { "All", "Errors", "USB" };
+    init_m3e_transitions();
     for (int i = 0; i < 3; i++) {
         chip_btns[i] = lv_button_create(chip_row);
         lv_obj_set_height(chip_btns[i], 96);
         lv_obj_set_flex_grow(chip_btns[i], 1);
-        lv_obj_set_style_radius(chip_btns[i], 48, 0);
-        lv_obj_set_style_border_width(chip_btns[i], 2, 0);
+        lv_obj_set_style_radius(chip_btns[i], 22, 0);
+        lv_obj_set_style_transition(chip_btns[i], &g_m3e_btn_tr, 0);
         lv_obj_set_style_shadow_width(chip_btns[i], 0, 0);
         lv_obj_add_event_cb(chip_btns[i], on_chip_click, LV_EVENT_CLICKED, (void *)(intptr_t)i);
 
@@ -1023,15 +1827,14 @@ static void build_ui(lv_display_t *disp) {
     }
     update_chip_styles();
 
-    kmsg_scroll_box = lv_obj_create(pages[2]);
+    kmsg_scroll_box = lv_obj_create(pages[3]);
     lv_obj_set_width(kmsg_scroll_box, lv_pct(100));
     lv_obj_set_flex_grow(kmsg_scroll_box, 1);
-    lv_obj_set_style_bg_color(kmsg_scroll_box, lv_color_hex(COL_SURFACE_1), 0);
+    lv_obj_set_style_bg_color(kmsg_scroll_box, lv_color_hex(0x080D0D), 0);
     lv_obj_set_style_bg_opa(kmsg_scroll_box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(kmsg_scroll_box, lv_color_hex(COL_BORDER), 0);
-    lv_obj_set_style_border_width(kmsg_scroll_box, 2, 0);
-    lv_obj_set_style_radius(kmsg_scroll_box, 20, 0);
-    lv_obj_set_style_pad_all(kmsg_scroll_box, 24, 0);
+    lv_obj_set_style_border_width(kmsg_scroll_box, 0, 0);
+    lv_obj_set_style_radius(kmsg_scroll_box, 32, 0);
+    lv_obj_set_style_pad_all(kmsg_scroll_box, 26, 0);
 
     lbl_kmsg_view = lv_label_create(kmsg_scroll_box);
     lv_label_set_long_mode(lbl_kmsg_view, LV_LABEL_LONG_WRAP);
@@ -1041,8 +1844,8 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_style_text_color(lbl_kmsg_view, lv_color_hex(COL_TEXT_HIGH), 0);
     lv_obj_set_style_text_line_space(lbl_kmsg_view, 6, 0);
 
-    /* ==================== PAGE 3: SETTINGS ==================== */
-    lv_obj_t *c_set = make_md2_card(pages[3], COL_CARD);
+    /* ==================== PAGE 4: SETTINGS ==================== */
+    lv_obj_t *c_set = make_m3e_card(pages[4], COL_SURFACE_LOW);
     lv_obj_t *set_t = lv_label_create(c_set);
     lv_label_set_text(set_t, LV_SYMBOL_SETTINGS "  Boot Options");
     lv_obj_set_style_text_font(set_t, &roboto_40, 0);
@@ -1057,25 +1860,28 @@ static void build_ui(lv_display_t *disp) {
     make_setting_row(c_set, "LiveBoot overlay",
                      "Show scrolling kernel logs on fb0",
                      liveboot_enabled, on_liveboot_sw);
+    make_setting_row(c_set, "Haptic feedback",
+                     "Tactile vibration on touch",
+                     haptics_enabled, on_haptics_sw);
 
-    lv_obj_t *c_pwr = make_md2_card(pages[3], COL_CARD);
+    lv_obj_t *c_pwr = make_m3e_card(pages[4], COL_SURFACE_LOW);
     lv_obj_t *pwr_t = lv_label_create(c_pwr);
     lv_label_set_text(pwr_t, LV_SYMBOL_POWER "  Power & Reboot");
     lv_obj_set_style_text_font(pwr_t, &roboto_40, 0);
     lv_obj_set_style_text_color(pwr_t, lv_color_hex(COL_TEXT_HIGH), 0);
 
-    make_md2_btn(c_pwr, "REBOOT FASTBOOT",
-                 COL_APPBAR, COL_PRIMARY, COL_PRIMARY, &roboto_40, on_fastboot, 128, NULL);
-    make_md2_btn(c_pwr, "REBOOT RECOVERY",
-                 COL_APPBAR, COL_SECONDARY, COL_SECONDARY, &roboto_40, on_recovery, 128, NULL);
-    make_md2_btn(c_pwr, "POWER OFF",
-                 COL_ERROR, COL_TEXT_DARK, 0, &roboto_40, on_poweroff, 128, NULL);
+    make_m3e_btn(c_pwr, "REBOOT FASTBOOT",
+                 COL_SECONDARY_CONT, COL_ON_SEC_CONT, 0, &roboto_40, on_fastboot, 128, NULL);
+    make_m3e_btn(c_pwr, "REBOOT RECOVERY",
+                 COL_TERTIARY_CONT, 0xD3E4FF, 0, &roboto_40, on_recovery, 128, NULL);
+    make_m3e_btn(c_pwr, "POWER OFF",
+                 COL_ERROR_CONT, COL_ON_ERROR_CONT, 0, &roboto_40, on_poweroff, 128, NULL);
 
-    /* ---- Bottom Navigation Bar with Unanimated Semi-Transparent Circle Ripple ---- */
+    /* ---- M3E Bottom Navigation Bar (5 Tabs with Pill Active Indicator) ---- */
     lv_obj_t *navbar = lv_obj_create(scr);
     lv_obj_set_pos(navbar, 0, scr_h - navbar_h);
     lv_obj_set_size(navbar, scr_w, navbar_h);
-    lv_obj_set_style_bg_color(navbar, lv_color_hex(COL_NAVBAR), 0);
+    lv_obj_set_style_bg_color(navbar, lv_color_hex(COL_SURFACE), 0);
     lv_obj_set_style_bg_opa(navbar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(navbar, 0, 0);
     lv_obj_set_style_radius(navbar, 0, 0);
@@ -1084,10 +1890,10 @@ static void build_ui(lv_display_t *disp) {
     lv_obj_set_flex_flow(navbar, LV_FLEX_FLOW_ROW);
     lv_obj_remove_flag(navbar, LV_OBJ_FLAG_SCROLLABLE);
 
-    const char *tab_icons[4] = { LV_SYMBOL_POWER, LV_SYMBOL_DRIVE, LV_SYMBOL_LIST, LV_SYMBOL_SETTINGS };
-    const char *tab_names[4] = { "Boot", "Storage", "Logs", "Settings" };
+    const char *tab_icons[5] = { LV_SYMBOL_POWER, LV_SYMBOL_DRIVE, LV_SYMBOL_CHARGE, LV_SYMBOL_LIST, LV_SYMBOL_SETTINGS };
+    const char *tab_names[5] = { "Boot", "Storage", "Labs", "Logs", "Settings" };
 
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         nav_btns[i] = lv_button_create(navbar);
         lv_obj_set_flex_grow(nav_btns[i], 1);
         lv_obj_set_height(nav_btns[i], navbar_h);
@@ -1099,34 +1905,36 @@ static void build_ui(lv_display_t *disp) {
         lv_obj_remove_flag(nav_btns[i], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(nav_btns[i], on_nav_event, LV_EVENT_ALL, (void *)(intptr_t)i);
 
-        /* Instant semi-transparent circle (unanimated MD2 ripple) on press/hold */
+        /* M3E Active Pill Indicator behind icon */
+        nav_inds[i] = lv_obj_create(nav_btns[i]);
+        lv_obj_set_size(nav_inds[i], 138, 72);
+        lv_obj_align(nav_inds[i], LV_ALIGN_CENTER, 0, -24);
+        lv_obj_set_style_bg_color(nav_inds[i], lv_color_hex(COL_PRIMARY_CONT), 0);
+        lv_obj_set_style_bg_opa(nav_inds[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(nav_inds[i], 0, 0);
+        lv_obj_set_style_radius(nav_inds[i], 36, 0);
+        lv_obj_remove_flag(nav_inds[i], LV_OBJ_FLAG_CLICKABLE);
+
+        /* Soft tonal pill state-layer on press/hold */
         nav_ripples[i] = lv_obj_create(nav_btns[i]);
-        lv_obj_set_size(nav_ripples[i], 156, 156);
-        lv_obj_center(nav_ripples[i]);
+        lv_obj_set_size(nav_ripples[i], 138, 72);
+        lv_obj_align(nav_ripples[i], LV_ALIGN_CENTER, 0, -24);
         lv_obj_set_style_bg_color(nav_ripples[i], lv_color_hex(COL_PRIMARY), 0);
-        lv_obj_set_style_bg_opa(nav_ripples[i], LV_OPA_30, 0);
+        lv_obj_set_style_bg_opa(nav_ripples[i], LV_OPA_20, 0);
         lv_obj_set_style_border_width(nav_ripples[i], 0, 0);
-        lv_obj_set_style_radius(nav_ripples[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_radius(nav_ripples[i], 36, 0);
         lv_obj_remove_flag(nav_ripples[i], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_flag(nav_ripples[i], LV_OBJ_FLAG_HIDDEN);
-
-        nav_inds[i] = lv_obj_create(nav_btns[i]);
-        lv_obj_set_size(nav_inds[i], 124, 8);
-        lv_obj_align(nav_inds[i], LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_set_style_bg_color(nav_inds[i], lv_color_hex(COL_PRIMARY), 0);
-        lv_obj_set_style_border_width(nav_inds[i], 0, 0);
-        lv_obj_set_style_radius(nav_inds[i], 4, 0);
-        lv_obj_remove_flag(nav_inds[i], LV_OBJ_FLAG_CLICKABLE);
 
         nav_icons[i] = lv_label_create(nav_btns[i]);
         lv_label_set_text(nav_icons[i], tab_icons[i]);
         lv_obj_set_style_text_font(nav_icons[i], &roboto_40, 0);
-        lv_obj_align(nav_icons[i], LV_ALIGN_CENTER, 0, -26);
+        lv_obj_align(nav_icons[i], LV_ALIGN_CENTER, 0, -24);
 
         nav_labels[i] = lv_label_create(nav_btns[i]);
         lv_label_set_text(nav_labels[i], tab_names[i]);
-        lv_obj_set_style_text_font(nav_labels[i], &roboto_28, 0);
-        lv_obj_align(nav_labels[i], LV_ALIGN_CENTER, 0, 38);
+        lv_obj_set_style_text_font(nav_labels[i], &roboto_22, 0);
+        lv_obj_align(nav_labels[i], LV_ALIGN_CENTER, 0, 44);
     }
 
     switch_tab(0);
@@ -1181,45 +1989,80 @@ int main(int argc, char **argv) {
     }
 
     build_ui(disp);
+    refresh_battery_info();
     refresh_emmc_info(1);
     refresh_storage_list();
     poll_kmsg_ui();
+    lv_timer_handler(); /* Paint frame 1 immediately before any USB/SD mount probes */
 
     uint32_t last = 0;
+    int prev_usb_ok = -1;
+    int prev_sd_ok = -1;
     while (action == 0) {
-        lv_timer_handler();
+        uint32_t next_ms = lv_timer_handler();
         uint32_t now = millis();
         if (now - last >= 500) {
             last = now;
 
+            refresh_battery_info();
             if (!skip_emmc) refresh_emmc_info(1);
 
             int usb_ok = sysfs_block_exists("sda1");
             int sd_ok = sysfs_block_exists("mmcblk1p1");
 
-            lv_label_set_text(lbl_usb_status,
-                              usb_ok ? "/dev/sda1 — Connected & Bootable"
-                                     : "/dev/sda1 — Not connected");
-            lv_obj_set_style_text_color(lbl_usb_status,
-                                        lv_color_hex(usb_ok ? COL_SECONDARY : COL_TEXT_MED), 0);
-            lv_obj_set_style_bg_color(btn_usb,
-                                      lv_color_hex(usb_ok ? COL_PRIMARY : COL_BTN_OFF), 0);
-            lv_obj_set_style_text_color(lbl_btn_usb,
-                                        lv_color_hex(usb_ok ? COL_TEXT_DARK : COL_TEXT_MED), 0);
+            if (usb_ok != prev_usb_ok) {
+                prev_usb_ok = usb_ok;
+                lv_label_set_text(lbl_usb_status,
+                                  usb_ok ? "/dev/sda1 — Connected & Bootable"
+                                         : "/dev/sda1 — Not connected");
+                lv_obj_set_style_text_color(lbl_usb_status,
+                                            lv_color_hex(usb_ok ? COL_SECONDARY : COL_TEXT_MED), 0);
+                lv_obj_set_style_bg_color(btn_usb,
+                                          lv_color_hex(usb_ok ? COL_PRIMARY : COL_BTN_OFF), 0);
+                lv_obj_set_style_text_color(lbl_btn_usb,
+                                            lv_color_hex(usb_ok ? COL_ON_PRIMARY : COL_TEXT_MED), 0);
+                if (usb_ok) {
+                    char rom_txt[160];
+                    probe_rom_info("sda1", rom_txt, sizeof(rom_txt));
+                    if (lbl_usb_rom) {
+                        lv_label_set_text(lbl_usb_rom, rom_txt);
+                        lv_obj_remove_flag(lbl_usb_rom, LV_OBJ_FLAG_HIDDEN);
+                    }
+                    refresh_profiles(0);
+                } else {
+                    if (lbl_usb_rom) lv_obj_add_flag(lbl_usb_rom, LV_OBJ_FLAG_HIDDEN);
+                    if (usb_prof_row) lv_obj_add_flag(usb_prof_row, LV_OBJ_FLAG_HIDDEN);
+                }
+            }
 
-            lv_label_set_text(lbl_sd_status,
-                              sd_ok ? "/dev/mmcblk1p1 — Inserted & Bootable"
-                                    : "/dev/mmcblk1p1 — Not inserted");
-            lv_obj_set_style_text_color(lbl_sd_status,
-                                        lv_color_hex(sd_ok ? COL_SECONDARY : COL_TEXT_MED), 0);
-            lv_obj_set_style_bg_color(btn_sd,
-                                      lv_color_hex(sd_ok ? COL_PRIMARY : COL_BTN_OFF), 0);
-            lv_obj_set_style_text_color(lbl_btn_sd,
-                                        lv_color_hex(sd_ok ? COL_TEXT_DARK : COL_TEXT_MED), 0);
+            if (sd_ok != prev_sd_ok) {
+                prev_sd_ok = sd_ok;
+                lv_label_set_text(lbl_sd_status,
+                                  sd_ok ? "/dev/mmcblk1p1 — Inserted & Bootable"
+                                        : "/dev/mmcblk1p1 — Not inserted");
+                lv_obj_set_style_text_color(lbl_sd_status,
+                                            lv_color_hex(sd_ok ? COL_SECONDARY : COL_TEXT_MED), 0);
+                lv_obj_set_style_bg_color(btn_sd,
+                                          lv_color_hex(sd_ok ? COL_PRIMARY : COL_BTN_OFF), 0);
+                lv_obj_set_style_text_color(lbl_btn_sd,
+                                            lv_color_hex(sd_ok ? COL_ON_PRIMARY : COL_TEXT_MED), 0);
+                if (sd_ok) {
+                    char rom_txt[160];
+                    probe_rom_info("mmcblk1p1", rom_txt, sizeof(rom_txt));
+                    if (lbl_sd_rom) {
+                        lv_label_set_text(lbl_sd_rom, rom_txt);
+                        lv_obj_remove_flag(lbl_sd_rom, LV_OBJ_FLAG_HIDDEN);
+                    }
+                    refresh_profiles(1);
+                } else {
+                    if (lbl_sd_rom) lv_obj_add_flag(lbl_sd_rom, LV_OBJ_FLAG_HIDDEN);
+                    if (sd_prof_row) lv_obj_add_flag(sd_prof_row, LV_OBJ_FLAG_HIDDEN);
+                }
+            }
 
             if (active_tab == 1) {
                 refresh_storage_list();
-            } else if (active_tab == 2) {
+            } else if (active_tab == 3) {
                 poll_kmsg_ui();
                 render_kmsg_view();
             }
@@ -1227,7 +2070,8 @@ int main(int argc, char **argv) {
             if (auto_boot && usb_ok) action = 1;
             else if (auto_boot && sd_ok) action = 2;
         }
-        usleep(1000);
+        uint32_t sleep_ms = next_ms < 1 ? 1 : (next_ms > 8 ? 8 : next_ms);
+        usleep(sleep_ms * 1000U);
     }
 
     fast_fb_destroy();
@@ -1253,57 +2097,108 @@ int main(int argc, char **argv) {
         for (;;) sleep(1);
     }
 
-    /* Patch /etc/fstab.qcom on vendor partition so second_stage_init mount_all uses USB/SD/PC Stream + RO internal modem/dsp/persist */
-    if (action == 1 || action == 2 || action == 6) {
-        const char *vdev = (action == 6) ? "/dev/loop1"
-                         : ((action == 1) ? "/dev/sda2_v" : "/dev/block/mmcblk1p2");
-        if (action == 1) mknod("/dev/sda2_v", S_IFBLK | 0600, makedev(8, 2));
-        mkdir("/tmp_v", 0755);
-        if (mount(vdev, "/tmp_v", "ext4", 0, NULL) == 0) {
-            int vfd = open("/tmp_v/etc/fstab.qcom", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (vfd >= 0) {
-                const char *vfstab = (action == 6)
-                    ? "/dev/block/loop0 /system ext4 ro,barrier=1 wait,first_stage_mount\n"
-                      "/dev/block/loop1 /vendor ext4 ro,barrier=1 wait,first_stage_mount\n"
-                      "/dev/block/loop2 /data ext4 noatime,nosuid,nodev,barrier=1 latemount,wait\n"
-                      "/dev/block/bootdevice/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait\n"
-                      "/dev/block/bootdevice/by-name/dsp /vendor/dsp ext4 ro,nosuid,nodev,noload,barrier=1 wait\n"
-                      "/dev/block/bootdevice/by-name/persist /mnt/vendor/persist ext4 ro,nosuid,nodev,noload,barrier=1 wait\n"
-                    : ((action == 1)
-                    ? "/dev/block/by-name/system /system ext4 ro,barrier=1 wait,first_stage_mount\n"
-                      "/dev/block/by-name/vendor /vendor ext4 ro,barrier=1 wait,first_stage_mount\n"
-                      "/dev/block/sda4 /data ext4 noatime,nosuid,nodev,barrier=1 latemount,wait\n"
-                      "/dev/block/bootdevice/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait\n"
-                      "/dev/block/bootdevice/by-name/dsp /vendor/dsp ext4 ro,nosuid,nodev,noload,barrier=1 wait\n"
-                      "/dev/block/bootdevice/by-name/persist /mnt/vendor/persist ext4 ro,nosuid,nodev,noload,barrier=1 wait\n"
-                    : "/dev/block/mmcblk1p1 /system ext4 ro,barrier=1 wait,first_stage_mount\n"
-                      "/dev/block/mmcblk1p2 /vendor ext4 ro,barrier=1 wait,first_stage_mount\n"
-                      "/dev/block/mmcblk1p4 /data ext4 noatime,nosuid,nodev,barrier=1 latemount,wait\n"
-                      "/dev/block/bootdevice/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait\n"
-                      "/dev/block/bootdevice/by-name/dsp /vendor/dsp ext4 ro,nosuid,nodev,noload,barrier=1 wait\n"
-                      "/dev/block/bootdevice/by-name/persist /mnt/vendor/persist ext4 ro,nosuid,nodev,noload,barrier=1 wait\n");
-                write(vfd, vfstab, strlen(vfstab));
-                fsync(vfd);
-                close(vfd);
+    /* Apply optional Experimental CPU performance boost before Android init */
+    apply_cpu_boost();
+
+    /* Selected userdata partition for multi-profile dualboot (p4..p7) */
+    char usb_data_dev[32], sd_data_dev[32];
+    snprintf(usb_data_dev, sizeof(usb_data_dev), "/dev/block/sda%d", 4 + usb_profile_idx);
+    snprintf(sd_data_dev, sizeof(sd_data_dev), "/dev/block/mmcblk1p%d", 4 + sd_profile_idx);
+
+    const char *sys_fs = (action == 8 && pc_ram_sys_is_erofs) ? "erofs" : "ext4";
+    const char *vnd_fs = (action == 8 && pc_ram_vnd_is_erofs) ? "erofs" : "ext4";
+
+    /* Patch /etc/fstab.qcom on vendor partition so second_stage_init mount_all uses USB/SD/PC Stream/RAM + RO internal modem/dsp/persist.
+     * Skipped for action == 7 (Continue Normal Boot) or read-only EROFS vendor. */
+    if (action == 1 || action == 2 || action == 6 || (action == 8 && !pc_ram_vnd_is_erofs)) {
+        const char *vdev = (action == 6 || action == 8) ? "/dev/loop1"
+                         : ((action == 1) ? "/dev/sda2_v" : "/dev/sd2_v");
+        if (action == 1) {
+            mknod("/dev/sda2_v", S_IFBLK | 0600, makedev(8, 2));
+        } else if (action == 2) {
+            char dev_s[32];
+            unsigned int maj = 0, min = 0;
+            read_sysfs("/sys/class/block/mmcblk1p2/dev", dev_s, sizeof(dev_s));
+            if (sscanf(dev_s, "%u:%u", &maj, &min) == 2) {
+                unlink("/dev/sd2_v");
+                mknod("/dev/sd2_v", S_IFBLK | 0600, makedev(maj, min));
             }
+        }
+        mkdir("/tmp_v", 0755);
+        int v_mnt_rc = mount(vdev, "/tmp_v", "ext4", 0, NULL);
+        int v_fstab_len = -1;
+        int v_fstab_rewrote = 0;
+        if (v_mnt_rc == 0) {
+            char vfstab[1024];
+            const char *vp1 = (action == 6 || action == 8) ? "/dev/block/loop0"
+                            : ((action == 1) ? "/dev/block/by-name/system" : "/dev/block/mmcblk1p1");
+            const char *vp2 = (action == 6 || action == 8) ? "/dev/block/loop1"
+                            : ((action == 1) ? "/dev/block/by-name/vendor" : "/dev/block/mmcblk1p2");
+            const char *vp4 = (action == 6 || action == 8) ? "/dev/block/loop2"
+                            : ((action == 1) ? usb_data_dev : sd_data_dev);
+            int vlen = snprintf(vfstab, sizeof(vfstab),
+                     "%s /system %s ro,barrier=1 wait,first_stage_mount\n"
+                     "%s /vendor %s ro,barrier=1 wait,first_stage_mount\n"
+                     "%s /data ext4 noatime,nosuid,nodev,barrier=1 latemount,wait\n"
+                     "/dev/block/bootdevice/by-name/modem /vendor/firmware_mnt vfat ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait\n"
+                     "/dev/block/bootdevice/by-name/dsp /vendor/dsp ext4 ro,nosuid,nodev,noload,barrier=1 wait\n"
+                     "/dev/block/bootdevice/by-name/persist /mnt/vendor/persist ext4 ro,nosuid,nodev,noload,barrier=1 wait\n",
+                     vp1, sys_fs, vp2, vnd_fs, vp4);
+            char existing[1024];
+            ssize_t er = -1;
+            int rfd = open("/tmp_v/etc/fstab.qcom", O_RDONLY);
+            if (rfd >= 0) {
+                er = read(rfd, existing, sizeof(existing) - 1);
+                close(rfd);
+            }
+            if (er == vlen && memcmp(existing, vfstab, (size_t)vlen) == 0) {
+                v_fstab_len = (int)er;
+            } else {
+                int vfd = open("/tmp_v/etc/fstab.qcom", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (vfd >= 0) {
+                    ssize_t wr = write(vfd, vfstab, (size_t)vlen);
+                    fsync(vfd);
+                    close(vfd);
+                    v_fstab_len = (int)wr;
+                    v_fstab_rewrote = 1;
+                }
+            }
+            sync();
             umount("/tmp_v");
         }
         rmdir("/tmp_v");
+        if (action == 8) {
+            int d_mnt_rc = -1, d_mnt_err = 0;
+            mkdir("/tmp_d", 0755);
+            d_mnt_rc = mount("/dev/loop2", "/tmp_d", "ext4", 0, NULL);
+            if (d_mnt_rc == 0) umount("/tmp_d");
+            else d_mnt_err = errno;
+            rmdir("/tmp_d");
+            char pmsg[200];
+            int plen = snprintf(pmsg, sizeof(pmsg),
+                                "[USBoot-PreInit] v_mnt=%d fstab_len=%d rewrote=%d d_mnt=%d(err=%d)\n",
+                                v_mnt_rc, v_fstab_len, v_fstab_rewrote, d_mnt_rc, d_mnt_err);
+            int klog = open("/dev/kmsg", O_WRONLY);
+            if (klog >= 0) { write(klog, pmsg, (size_t)plen); close(klog); }
+        }
     }
 
     /* Write dynamic fstab.qcom for first_stage_init before execve("/init.real") */
-    const char *p1 = (action == 6) ? "/dev/block/loop0"
-                   : ((action == 1) ? "/dev/block/by-name/system" : "/dev/block/mmcblk1p1");
-    const char *p2 = (action == 6) ? "/dev/block/loop1"
-                   : ((action == 1) ? "/dev/block/by-name/vendor" : "/dev/block/mmcblk1p2");
-    const char *p4 = (action == 6) ? "/dev/block/loop2"
-                   : ((action == 1) ? "/dev/block/sda4" : "/dev/block/mmcblk1p4");
+    const char *p1 = (action == 7) ? "/dev/block/bootdevice/by-name/system"
+                   : ((action == 6 || action == 8) ? "/dev/block/loop0"
+                   : ((action == 1) ? "/dev/block/by-name/system" : "/dev/block/mmcblk1p1"));
+    const char *p2 = (action == 7) ? "/dev/block/bootdevice/by-name/vendor"
+                   : ((action == 6 || action == 8) ? "/dev/block/loop1"
+                   : ((action == 1) ? "/dev/block/by-name/vendor" : "/dev/block/mmcblk1p2"));
+    const char *p4 = (action == 7) ? "/dev/block/bootdevice/by-name/userdata"
+                   : ((action == 6 || action == 8) ? "/dev/block/loop2"
+                   : ((action == 1) ? usb_data_dev : sd_data_dev));
     char fstab_buf[512];
     snprintf(fstab_buf, sizeof(fstab_buf),
-             "%s /system ext4 ro,barrier=1 wait,first_stage_mount\n"
-             "%s /vendor ext4 ro,barrier=1 wait,first_stage_mount\n"
+             "%s /system %s ro,barrier=1 wait,first_stage_mount\n"
+             "%s /vendor %s ro,barrier=1 wait,first_stage_mount\n"
              "%s /data ext4 noatime,nosuid,nodev,barrier=1 wait\n",
-             p1, p2, p4);
+             p1, sys_fs, p2, vnd_fs, p4);
 
     mkdir("/system/etc", 0755);
     const char *fstab_paths[2] = { "/fstab.qcom", "/system/etc/fstab.qcom" };
@@ -1317,7 +2212,7 @@ int main(int argc, char **argv) {
 
     /* Mount sda3 (FAT32 USBOOTLOG) at /mnt (which exists in /system for SwitchRoot MS_MOVE) */
     int log_mounted = 0;
-    if (action != 6) {
+    if (action != 6 && action != 7 && action != 8) {
         mknod("/dev/sda3_log", S_IFBLK | 0600, makedev(8, 3));
         mkdir("/mnt", 0755);
         log_mounted = (mount("/dev/sda3_log", "/mnt", "vfat", 0, "flush") == 0);

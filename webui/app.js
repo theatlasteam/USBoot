@@ -1,28 +1,135 @@
-/* USBoot Studio — Material Design 2 Frontend Controller (EN/RU, OS-Adaptive RNDIS, Lossless Sparse Resize) */
+/* USBoot Studio — Material 3 Expressive (M3E) Frontend Controller
+   Zero-dependency, spring-driven UI | EN/RU | OS-Adaptive RNDIS | Lossless Sparse Resize */
 (() => {
-  const {
-    topAppBar: { MDCTopAppBar },
-    tabBar: { MDCTabBar },
-    ripple: { MDCRipple },
-    textField: { MDCTextField },
-    linearProgress: { MDCLinearProgress },
-    dialog: { MDCDialog },
-    snackbar: { MDCSnackbar },
-  } = mdc;
+  // ---------------------------------------------------------------------------
+  // M3E Micro-Interactions: Ripple, Dialogs, Snackbar, Sliding Nav Indicator
+  // ---------------------------------------------------------------------------
 
-  new MDCTopAppBar(document.getElementById("app-bar"));
-  const tabBar = new MDCTabBar(document.getElementById("main-tab-bar"));
-  const progressBar = new MDCLinearProgress(document.getElementById("stream-progress"));
-  const createDialog = new MDCDialog(document.getElementById("dialog-create-userdata"));
-  const resizeDialog = new MDCDialog(document.getElementById("dialog-resize-userdata"));
-  const snackbar = new MDCSnackbar(document.getElementById("app-snackbar"));
+  function attachRipple(btn) {
+    btn.addEventListener("pointerdown", (e) => {
+      if (btn.disabled) return;
+      const rect = btn.getBoundingClientRect();
+      const size = Math.max(rect.width, rect.height);
+      const wave = document.createElement("span");
+      wave.className = "m3e-ripple";
+      wave.style.width = `${size}px`;
+      wave.style.height = `${size}px`;
+      wave.style.left = `${e.clientX - rect.left - size / 2}px`;
+      wave.style.top = `${e.clientY - rect.top - size / 2}px`;
+      btn.appendChild(wave);
+      wave.addEventListener("animationend", () => wave.remove(), { once: true });
+    });
+  }
 
-  document.querySelectorAll(".mdc-button, .mdc-icon-button").forEach((el) => new MDCRipple(el));
-  document.querySelectorAll(".mdc-text-field").forEach((el) => new MDCTextField(el));
+  document.querySelectorAll(".m3e-btn").forEach(attachRipple);
 
+  // Native M3E Dialog wrapper
+  function createDialogController(id) {
+    const el = document.getElementById(id);
+    const open = () => {
+      el.classList.add("open");
+      el.setAttribute("aria-hidden", "false");
+      const firstInput = el.querySelector("input");
+      if (firstInput) setTimeout(() => firstInput.focus(), 120);
+    };
+    const close = () => {
+      el.classList.remove("open");
+      el.setAttribute("aria-hidden", "true");
+    };
+    el.querySelectorAll("[data-dialog-close]").forEach((node) => {
+      node.addEventListener("click", close);
+    });
+    return { el, open, close };
+  }
+
+  const createDialog = createDialogController("dialog-create-userdata");
+  const resizeDialog = createDialogController("dialog-resize-userdata");
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      createDialog.close();
+      resizeDialog.close();
+    }
+  });
+
+  // Native M3E Snackbar
+  const snackbarEl = document.getElementById("app-snackbar");
+  const snackbarLabel = document.getElementById("snackbar-label");
+  let snackTimer = null;
+
+  function dismissToast() {
+    snackbarEl.classList.remove("open");
+    snackbarEl.setAttribute("aria-hidden", "true");
+    if (snackTimer) {
+      clearTimeout(snackTimer);
+      snackTimer = null;
+    }
+  }
+
+  document.getElementById("snackbar-dismiss").addEventListener("click", dismissToast);
+
+  function toast(msg) {
+    snackbarLabel.textContent = msg;
+    snackbarEl.classList.add("open");
+    snackbarEl.setAttribute("aria-hidden", "false");
+    if (snackTimer) clearTimeout(snackTimer);
+    snackTimer = setTimeout(dismissToast, 4200);
+  }
+
+  // Sliding M3E Navigation Pill Indicator
+  const navTrack = document.getElementById("main-tab-bar");
+  const navIndicator = document.getElementById("nav-indicator");
+  const navTabs = Array.from(navTrack.querySelectorAll(".m3e-nav-tab"));
+  const tabKeys = ["dashboard", "logs", "shell", "emmc"];
+  let activeTabKey = "dashboard";
+
+  function moveNavIndicator(tabEl, instant = false) {
+    if (!tabEl) return;
+    if (instant) {
+      navIndicator.style.transition = "none";
+    }
+    const left = tabEl.offsetLeft - 6;
+    navIndicator.style.width = `${tabEl.offsetWidth}px`;
+    navIndicator.style.transform = `translateX(${left}px)`;
+    if (instant) {
+      // Force reflow then restore spring transition
+      void navIndicator.offsetWidth;
+      navIndicator.style.transition = "";
+    }
+  }
+
+  function activateTab(key) {
+    activeTabKey = key;
+    let activeBtn = null;
+    navTabs.forEach((btn) => {
+      const isMatch = btn.dataset.tab === key;
+      btn.classList.toggle("active", isMatch);
+      btn.setAttribute("aria-selected", isMatch ? "true" : "false");
+      btn.tabIndex = isMatch ? 0 : -1;
+      if (isMatch) activeBtn = btn;
+    });
+    tabKeys.forEach((k) => {
+      document.getElementById(`panel-${k}`).classList.toggle("active", k === key);
+    });
+    moveNavIndicator(activeBtn);
+  }
+
+  navTabs.forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.tab));
+  });
+
+  window.addEventListener("resize", () => {
+    const activeBtn = navTabs.find((b) => b.dataset.tab === activeTabKey);
+    moveNavIndicator(activeBtn, true);
+  });
+
+  // ---------------------------------------------------------------------------
   // Localization (EN / RU)
+  // ---------------------------------------------------------------------------
   const dict = window.USBOOT_I18N || { en: {}, ru: {} };
-  let lang = localStorage.getItem("usboot-lang") || (navigator.language && navigator.language.toLowerCase().startsWith("ru") ? "ru" : "en");
+  let lang =
+    localStorage.getItem("usboot-lang") ||
+    (navigator.language && navigator.language.toLowerCase().startsWith("ru") ? "ru" : "en");
 
   function t(key, vars = {}) {
     let str = (dict[lang] && dict[lang][key]) || (dict.en && dict.en[key]) || key;
@@ -45,10 +152,17 @@
     document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
       el.placeholder = t(el.dataset.i18nPh);
     });
+
     const shellOut = document.getElementById("shell-output");
     if (!shellOut.dataset.touched) shellOut.textContent = t("shell_ready");
     if (appState) renderState(appState);
     if (lastPhoneStatus) renderPhoneStatus(lastPhoneStatus);
+
+    // Reposition sliding nav pill after text width changes
+    requestAnimationFrame(() => {
+      const activeBtn = navTabs.find((b) => b.dataset.tab === activeTabKey);
+      moveNavIndicator(activeBtn, false);
+    });
   }
 
   document.getElementById("btn-lang-toggle").addEventListener("click", () => {
@@ -56,11 +170,6 @@
     localStorage.setItem("usboot-lang", lang);
     applyTranslations();
   });
-
-  function toast(msg) {
-    snackbar.labelText = msg;
-    snackbar.open();
-  }
 
   function fmtSize(bytes) {
     if (!bytes) return "0 B";
@@ -74,28 +183,26 @@
     return `${val.toFixed(idx >= 2 ? 2 : 0)} ${units[idx]}`;
   }
 
-  // Dark / Light theme
+  // ---------------------------------------------------------------------------
+  // Dark / Light Theme
+  // ---------------------------------------------------------------------------
   const themeBtn = document.getElementById("btn-theme-toggle");
+  const themeIcon = document.getElementById("theme-icon");
+
   if (localStorage.getItem("usboot-dark") === "1") {
     document.body.classList.add("dark-theme");
-    themeBtn.textContent = "light_mode";
+    themeIcon.textContent = "light_mode";
   }
+
   themeBtn.addEventListener("click", () => {
     const dark = document.body.classList.toggle("dark-theme");
     localStorage.setItem("usboot-dark", dark ? "1" : "0");
-    themeBtn.textContent = dark ? "light_mode" : "dark_mode";
+    themeIcon.textContent = dark ? "light_mode" : "dark_mode";
   });
 
-  // Tab switching
-  const tabKeys = ["dashboard", "logs", "shell", "emmc"];
-  tabBar.listen("MDCTabBar:activated", (ev) => {
-    const activeKey = tabKeys[ev.detail.index];
-    tabKeys.forEach((k) => {
-      document.getElementById(`panel-${k}`).classList.toggle("active", k === activeKey);
-    });
-  });
-
-  // State & OS-adaptive RNDIS command
+  // ---------------------------------------------------------------------------
+  // State, OS-Adaptive RNDIS & Telemetry (Wavy Progress)
+  // ---------------------------------------------------------------------------
   let appState = null;
   let lastPhoneStatus = null;
   let selectedOS = "Linux";
@@ -153,21 +260,35 @@
 
   function populateSelect(selId, imgs, currentVal) {
     const sel = document.getElementById(selId);
+    if (!sel || document.activeElement === sel) return;
     const names = imgs.map((i) => i.name);
     if (currentVal && !names.includes(currentVal)) names.unshift(currentVal);
+    const sig = names.join("\0") + "\0::" + (currentVal || "");
+    if (sel.dataset.sig === sig) return;
+    sel.dataset.sig = sig;
     sel.innerHTML = names
       .map((n) => `<option value="${n}" ${n === currentVal ? "selected" : ""}>${n}</option>`)
       .join("");
+    if (currentVal) sel.value = currentVal;
   }
 
+  const wavyWrap = document.getElementById("stream-progress");
+  const wavyActive = document.getElementById("stream-progress-active");
+
   function renderTelemetry(stats) {
+    const mbps = Number(stats.mbps || 0);
     document.getElementById("stat-read").textContent = `${((stats.read_bytes || 0) / (1024 * 1024)).toFixed(1)} MB`;
     document.getElementById("stat-write").textContent = `${((stats.write_bytes || 0) / (1024 * 1024)).toFixed(1)} MB`;
-    document.getElementById("stat-mbps").textContent = `${Number(stats.mbps || 0).toFixed(2)} MB/s`;
+    document.getElementById("stat-mbps").textContent = `${mbps.toFixed(2)} MB/s`;
     document.getElementById("stat-disk").textContent = stats.active_disk || "idle";
     document.getElementById("stat-ops").textContent = t("metric_ops", { n: (stats.ops || 0).toLocaleString() });
-    progressBar.determinate = true;
-    progressBar.progress = Math.min(1, (stats.mbps || 0) / 25);
+
+    const pct = Math.min(100, Math.round((mbps / 25) * 100));
+    const isFlowing = mbps > 0.05 || Boolean(appState && appState.connected);
+    const visualPct = isFlowing ? Math.max(12, pct) : 0;
+    wavyActive.style.width = `${visualPct}%`;
+    wavyWrap.classList.toggle("is-flowing", isFlowing);
+    wavyWrap.setAttribute("aria-valuenow", String(pct));
   }
 
   function renderState(st) {
@@ -177,8 +298,11 @@
       document.querySelectorAll("[data-os]").forEach((b) => b.classList.toggle("active", b.dataset.os === selectedOS));
     }
 
+    const pill = document.getElementById("top-status-pill");
     const dot = document.getElementById("top-status-dot");
     const txt = document.getElementById("top-status-text");
+    const stateMode = st.connected ? "streaming" : st.running ? "listening" : "idle";
+    pill.dataset.state = stateMode;
     dot.className = "status-dot" + (st.connected ? " connected" : st.running ? " running" : "");
     txt.textContent = st.connected ? t("status_streaming") : st.running ? t("status_listening") : t("status_idle");
 
@@ -263,23 +387,44 @@
   }
 
   async function refreshAll() {
-    const [st, fb, ph] = await Promise.all([
-      api("/api/state"),
-      api("/api/fastboot/devices"),
-      api("/api/phone/status"),
-    ]);
-    renderState(st);
-    renderPhoneStatus(ph);
+    try {
+      const [st, fb, ph] = await Promise.all([
+        api("/api/state"),
+        api("/api/fastboot/devices"),
+        api("/api/phone/status"),
+      ]);
+      renderState(st);
+      renderPhoneStatus(ph);
 
-    const fbBox = document.getElementById("fastboot-box");
-    fbBox.textContent = fb.ok
-      ? fb.devices.length
-        ? fb.devices.join("\n")
-        : t("fb_none")
-      : fb.error || "fastboot unavailable";
+      const fbBox = document.getElementById("fastboot-box");
+      fbBox.textContent = fb.ok
+        ? fb.devices.length
+          ? fb.devices.join("\n")
+          : t("fb_none")
+        : fb.error || "fastboot unavailable";
+    } catch (err) {
+      console.warn("Refresh failed:", err);
+    }
   }
 
-  // Start / Stop PC Stream
+  // ---------------------------------------------------------------------------
+  // Actions: Stream, Fastboot, Copy, Refresh, Userdata Dialogs
+  // ---------------------------------------------------------------------------
+  ["system", "vendor", "userdata", "boot_img"].forEach((key) => {
+    const sel = document.getElementById(`sel-${key}`);
+    if (!sel) return;
+    sel.addEventListener("change", async () => {
+      const val = sel.value;
+      sel.dataset.sig = "";
+      try {
+        const res = await api("/api/config", { method: "POST", body: JSON.stringify({ [key]: val }) });
+        if (res.state) renderState(res.state);
+      } catch (err) {
+        toast(err.message || "Failed to update image selection");
+      }
+    });
+  });
+
   document.getElementById("btn-stream-start").addEventListener("click", async () => {
     const payload = {
       system: document.getElementById("sel-system").value,
@@ -310,7 +455,11 @@
     toast(t("toast_copied_rndis"));
   });
 
-  document.getElementById("btn-refresh-all").addEventListener("click", () => {
+  const refreshBtn = document.getElementById("btn-refresh-all");
+  refreshBtn.addEventListener("click", () => {
+    refreshBtn.classList.remove("spinning");
+    void refreshBtn.offsetWidth;
+    refreshBtn.classList.add("spinning");
     refreshAll();
     toast(t("toast_refreshed"));
   });
@@ -363,7 +512,9 @@
     refreshAll();
   });
 
-  // Live logs
+  // ---------------------------------------------------------------------------
+  // Live Logs
+  // ---------------------------------------------------------------------------
   function renderLogs() {
     const el = document.getElementById("log-console");
     const q = document.getElementById("log-search-input").value.trim().toLowerCase();
@@ -399,7 +550,9 @@
     renderLogs();
   });
 
-  // Root shell & quick actions
+  // ---------------------------------------------------------------------------
+  // Root Shell & Quick Device Controls
+  // ---------------------------------------------------------------------------
   document.querySelectorAll("[data-phone-action]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const action = btn.dataset.phoneAction;
@@ -427,7 +580,9 @@
     outEl.scrollTop = outEl.scrollHeight;
   });
 
+  // ---------------------------------------------------------------------------
   // eMMC Partition Inspector & Backup
+  // ---------------------------------------------------------------------------
   document.getElementById("btn-probe-emmc").addEventListener("click", async () => {
     toast(t("toast_probing"));
     const res = await api("/api/phone/partitions");
@@ -438,18 +593,19 @@
     }
     tbody.innerHTML = res.partitions
       .map(
-        (p) => `<tr class="mdc-data-table__row">
-          <td class="mdc-data-table__cell"><strong>${p.name}</strong></td>
-          <td class="mdc-data-table__cell mdc-data-table__cell--numeric">${fmtSize(p.size)}</td>
-          <td class="mdc-data-table__cell"><span class="badge ${p.status === "OK" ? "badge-ok" : "badge-err"}">${p.status}</span></td>
-          <td class="mdc-data-table__cell">
-            <button class="mdc-button mdc-button--outlined" onclick="window.backupOne('${p.name}')">
-              <span class="mdc-button__label">${t("btn_dump")}</span>
+        (p) => `<tr>
+          <td><strong>${p.name}</strong></td>
+          <td class="num">${fmtSize(p.size)}</td>
+          <td><span class="badge ${p.status === "OK" ? "badge-ok" : "badge-err"}">${p.status}</span></td>
+          <td>
+            <button type="button" class="m3e-btn m3e-btn--outlined m3e-btn--sm" onclick="window.backupOne('${p.name}')">
+              <span>${t("btn_dump")}</span>
             </button>
           </td>
         </tr>`
       )
       .join("");
+    tbody.querySelectorAll(".m3e-btn").forEach(attachRipple);
     toast(t("toast_probe_ok", { n: res.partitions.length }));
   });
 
@@ -472,7 +628,9 @@
     refreshAll();
   });
 
-  // SSE live updates
+  // ---------------------------------------------------------------------------
+  // SSE Live Updates & Bootstrap
+  // ---------------------------------------------------------------------------
   const evSrc = new EventSource("/api/events");
   evSrc.addEventListener("state", (e) => renderState(JSON.parse(e.data)));
   evSrc.addEventListener("telemetry", (e) => renderTelemetry(JSON.parse(e.data)));
@@ -483,10 +641,22 @@
   });
 
   applyTranslations();
-  api("/api/logs").then((r) => {
-    allLogs = r.logs || [];
-    renderLogs();
-  });
+  // Position sliding pill once fonts are ready
+  requestAnimationFrame(() => moveNavIndicator(navTabs[0], true));
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => {
+      const activeBtn = navTabs.find((b) => b.dataset.tab === activeTabKey);
+      moveNavIndicator(activeBtn, true);
+    });
+  }
+
+  api("/api/logs")
+    .then((r) => {
+      allLogs = r.logs || [];
+      renderLogs();
+    })
+    .catch(() => {});
+
   refreshAll();
   setInterval(refreshAll, 6000);
 })();

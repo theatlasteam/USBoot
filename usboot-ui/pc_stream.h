@@ -27,6 +27,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 static int pc_netns_fd = -1;
@@ -212,9 +213,32 @@ static int pc_usbt_rpc(int sock, uint8_t op, uint8_t disk_id,
     memcpy(req + 2, &offset, 8);
     memcpy(req + 10, &length, 4);
 
-    if (pc_write_exact(sock, req, sizeof(req)) < 0) return -EIO;
     if (op == USBT_OP_WRITE && length > 0) {
-        if (pc_write_exact(sock, data, length) < 0) return -EIO;
+        /* Coalesce header + payload into a single TCP writev() */
+        struct iovec iov[2];
+        iov[0].iov_base = req;
+        iov[0].iov_len = sizeof(req);
+        iov[1].iov_base = data;
+        iov[1].iov_len = length;
+        size_t total = sizeof(req) + length;
+        size_t sent = 0;
+        while (sent < total) {
+            ssize_t w = writev(sock, iov, 2);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) return -EIO;
+            sent += (size_t)w;
+            if ((size_t)w < iov[0].iov_len) {
+                iov[0].iov_base = (uint8_t *)iov[0].iov_base + w;
+                iov[0].iov_len -= (size_t)w;
+            } else {
+                size_t rem = (size_t)w - iov[0].iov_len;
+                iov[0].iov_len = 0;
+                iov[1].iov_base = (uint8_t *)iov[1].iov_base + rem;
+                iov[1].iov_len -= rem;
+            }
+        }
+    } else {
+        if (pc_write_exact(sock, req, sizeof(req)) < 0) return -EIO;
     }
 
     int32_t status = -EIO;
@@ -224,10 +248,25 @@ static int pc_usbt_rpc(int sock, uint8_t op, uint8_t disk_id,
     if (op == USBT_OP_READ && length > 0) {
         if (pc_read_exact(sock, data, length) < 0) return -EIO;
     }
+#ifdef TCP_QUICKACK
+    int qa = 1;
+    setsockopt(sock, IPPROTO_TCP, TCP_QUICKACK, &qa, sizeof(qa));
+#endif
     return status;
 }
 
 /* ==================== Minimal Raw /dev/fuse Daemon ==================== */
+
+/* 32 MB direct-mapped in-RAM read cache for read-only /system (disk 0) */
+#define PC_CACHE_BLK_SHIFT 18                   /* 256 KB per block */
+#define PC_CACHE_BLK_SIZE  (1U << PC_CACHE_BLK_SHIFT)
+#define PC_CACHE_SLOTS     128                  /* 128 * 256 KB = 32 MB */
+
+typedef struct {
+    uint64_t tag;
+    uint32_t valid_len;
+    uint8_t  valid;
+} pc_cache_slot_t;
 
 static void pc_fill_attr(struct fuse_attr *a, uint64_t ino, uint64_t size) {
     memset(a, 0, sizeof(*a));
@@ -248,6 +287,7 @@ static void pc_fill_attr(struct fuse_attr *a, uint64_t ino, uint64_t size) {
 static void pc_fuse_reply(int fuse_fd, uint64_t unique, int32_t error,
                           const void *payload, size_t payload_len) {
     struct fuse_out_header out;
+    if (payload_len > 262144) payload_len = 262144;
     out.len = (uint32_t)(sizeof(out) + payload_len);
     out.error = error;
     out.unique = unique;
@@ -256,13 +296,13 @@ static void pc_fuse_reply(int fuse_fd, uint64_t unique, int32_t error,
         (void)write(fuse_fd, &out, sizeof(out));
         return;
     }
-    /* Single atomic writev-equivalent buffer */
-    static uint8_t reply_buf[sizeof(struct fuse_out_header) + 262144];
-    if (payload_len > 262144) payload_len = 262144;
-    out.len = (uint32_t)(sizeof(out) + payload_len);
-    memcpy(reply_buf, &out, sizeof(out));
-    memcpy(reply_buf + sizeof(out), payload, payload_len);
-    (void)write(fuse_fd, reply_buf, out.len);
+    /* Zero-copy scatter-gather writev() directly to /dev/fuse */
+    struct iovec iov[2];
+    iov[0].iov_base = &out;
+    iov[0].iov_len = sizeof(out);
+    iov[1].iov_base = (void *)payload;
+    iov[1].iov_len = payload_len;
+    (void)writev(fuse_fd, iov, 2);
 }
 
 static void pc_fuse_udp_dbg(const char *msg) {
@@ -282,6 +322,11 @@ static void pc_fuse_daemon_loop(int fuse_fd, int sock_fd, const uint64_t sizes[3
     uint8_t *in_buf = (uint8_t *)malloc(buf_sz);
     uint8_t *io_buf = (uint8_t *)malloc(262144);
     if (!in_buf || !io_buf) _exit(1);
+
+    /* Allocate 32 MB direct-mapped read cache for RO /system (disk 0) */
+    uint8_t *ro_cache = (uint8_t *)malloc((size_t)PC_CACHE_SLOTS * PC_CACHE_BLK_SIZE);
+    pc_cache_slot_t *ro_meta = (pc_cache_slot_t *)calloc(PC_CACHE_SLOTS, sizeof(pc_cache_slot_t));
+    int has_ro_cache = (ro_cache != NULL && ro_meta != NULL);
 
     for (;;) {
         ssize_t n = read(fuse_fd, in_buf, buf_sz);
@@ -306,8 +351,8 @@ static void pc_fuse_daemon_loop(int fuse_fd, int sock_fd, const uint64_t sizes[3
                 out.minor = in->minor < FUSE_KERNEL_MINOR_VERSION ? in->minor : FUSE_KERNEL_MINOR_VERSION;
                 out.max_readahead = 262144;
                 out.max_write = 262144;
-                out.max_background = 32;
-                out.congestion_threshold = 24;
+                out.max_background = 64;
+                out.congestion_threshold = 48;
                 uint32_t want = FUSE_ASYNC_READ | FUSE_BIG_WRITES | FUSE_WRITEBACK_CACHE;
                 out.flags = in->flags & want;
                 pc_fuse_reply(fuse_fd, ih->unique, 0, &out, sizeof(out));
@@ -370,6 +415,36 @@ static void pc_fuse_daemon_loop(int fuse_fd, int sock_fd, const uint64_t sizes[3
                 uint32_t len = ri->size;
                 if (ri->offset + len > fsz) len = (uint32_t)(fsz - ri->offset);
                 if (len > 262144) len = 262144;
+
+                /* Serve read-only /system (disk 0) through 32 MB in-RAM aligned cache */
+                if (disk == 0 && has_ro_cache && len > 0) {
+                    uint64_t blk_start = ri->offset >> PC_CACHE_BLK_SHIFT;
+                    uint64_t blk_end = (ri->offset + len - 1) >> PC_CACHE_BLK_SHIFT;
+                    if (blk_start == blk_end) {
+                        uint32_t slot = (uint32_t)(blk_start & (PC_CACHE_SLOTS - 1));
+                        uint32_t off_in_blk = (uint32_t)(ri->offset & (PC_CACHE_BLK_SIZE - 1));
+                        uint8_t *slot_mem = ro_cache + (size_t)slot * PC_CACHE_BLK_SIZE;
+                        if (ro_meta[slot].valid && ro_meta[slot].tag == blk_start &&
+                            off_in_blk + len <= ro_meta[slot].valid_len) {
+                            pc_fuse_reply(fuse_fd, ih->unique, 0, slot_mem + off_in_blk, len);
+                            break;
+                        }
+                        uint64_t blk_off = blk_start << PC_CACHE_BLK_SHIFT;
+                        uint32_t fetch_len = PC_CACHE_BLK_SIZE;
+                        if (blk_off + fetch_len > fsz) fetch_len = (uint32_t)(fsz - blk_off);
+                        int st = pc_usbt_rpc(sock_fd, USBT_OP_READ, 0, blk_off, fetch_len, slot_mem);
+                        if (st < 0) {
+                            ro_meta[slot].valid = 0;
+                            pc_fuse_reply(fuse_fd, ih->unique, st, NULL, 0);
+                        } else {
+                            ro_meta[slot].tag = blk_start;
+                            ro_meta[slot].valid_len = fetch_len;
+                            ro_meta[slot].valid = 1;
+                            pc_fuse_reply(fuse_fd, ih->unique, 0, slot_mem + off_in_blk, len);
+                        }
+                        break;
+                    }
+                }
 
                 int st = pc_usbt_rpc(sock_fd, USBT_OP_READ, disk, ri->offset, len, io_buf);
                 if (st < 0) pc_fuse_reply(fuse_fd, ih->unique, st, NULL, 0);
@@ -488,9 +563,13 @@ static int pc_attach_loop(int loop_idx, const char *file_path, int ro, uint64_t 
     close(lfd);
     close(ffd);
 
-    char ra_path[96];
-    snprintf(ra_path, sizeof(ra_path), "/sys/block/loop%d/queue/read_ahead_kb", loop_idx);
-    pc_write_str(ra_path, ro ? "512" : "256");
+    char q_path[96];
+    snprintf(q_path, sizeof(q_path), "/sys/block/loop%d/queue/read_ahead_kb", loop_idx);
+    pc_write_str(q_path, ro ? "1024" : "512");
+    snprintf(q_path, sizeof(q_path), "/sys/block/loop%d/queue/rotational", loop_idx);
+    pc_write_str(q_path, "0");
+    snprintf(q_path, sizeof(q_path), "/sys/block/loop%d/queue/nr_requests", loop_idx);
+    pc_write_str(q_path, "256");
     return 0;
 }
 
@@ -601,7 +680,10 @@ static int pc_stream_connect_and_attach(const char *host, int port, char *msg, s
 
     int one = 1;
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    int sbuf = 1024 * 1024;
+#ifdef TCP_QUICKACK
+    setsockopt(sock, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+#endif
+    int sbuf = 2 * 1024 * 1024;
     setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &sbuf, sizeof(sbuf));
     setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &sbuf, sizeof(sbuf));
 
@@ -707,6 +789,340 @@ static int pc_stream_connect_and_attach(const char *host, int port, char *msg, s
     }
 
     snprintf(msg, msg_sz, "PC Stream attached! loop0/1/2 ready");
+    return 0;
+}
+
+/* ==================== Experimental: Load-to-RAM & Unplug Engine ==================== */
+#include <sys/wait.h>
+#include <time.h>
+
+typedef void (*pc_ram_progress_cb_t)(int pct, const char *stage, uint64_t done_bytes,
+                                     uint64_t total_bytes, double mbps);
+
+static int pc_ram_sys_is_erofs = 0;
+static int pc_ram_vnd_is_erofs = 0;
+
+static uint64_t pc_get_mem_total_bytes(void) {
+    FILE *fp = fopen("/proc/meminfo", "r");
+    if (!fp) return 0;
+    char line[128];
+    uint64_t kb = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        if (sscanf(line, "MemTotal: %llu kB", (unsigned long long *)&kb) == 1) break;
+    }
+    fclose(fp);
+    return kb * 1024ULL;
+}
+
+static int pc_is_all_zero(const uint8_t *buf, size_t len) {
+    const uint64_t *p = (const uint64_t *)buf;
+    size_t n64 = len / 8;
+    for (size_t i = 0; i < n64; i++) {
+        if (p[i] != 0) return 0;
+    }
+    for (size_t i = n64 * 8; i < len; i++) {
+        if (buf[i] != 0) return 0;
+    }
+    return 1;
+}
+
+static int pc_check_erofs_magic(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    uint32_t magic = 0;
+    ssize_t n = pread(fd, &magic, sizeof(magic), 1024);
+    close(fd);
+    return (n == 4 && magic == 0xE0F5E1E2U);
+}
+
+static int pc_stream_disk_to_file(int sock, uint8_t disk_id, const char *stage,
+                                  const char *dst_path, uint64_t size,
+                                  uint64_t *io_done, uint64_t grand_total,
+                                  uint64_t start_ns, pc_ram_progress_cb_t cb,
+                                  char *msg, size_t msg_sz) {
+    int fd = open(dst_path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        snprintf(msg, msg_sz, "Failed to create %s (%s)", dst_path, strerror(errno));
+        return -1;
+    }
+    if (ftruncate(fd, (off_t)size) < 0) {
+        snprintf(msg, msg_sz, "Out of RAM sizing %s (%s)", dst_path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+
+    const uint32_t chunk_sz = 2 * 1024 * 1024; /* 2 MB pipelined chunks for max USB RNDIS throughput */
+    uint8_t *buf = (uint8_t *)malloc(chunk_sz);
+    if (!buf) {
+        snprintf(msg, msg_sz, "Malloc failed for RAM stream buffer");
+        close(fd);
+        return -1;
+    }
+
+    uint64_t off = 0;
+    uint64_t next_off = 0;
+    uint64_t last_cb_bytes = 0;
+
+    /* Helper to queue an OP_READ request (14-byte header) */
+    uint8_t req_hdr[14];
+    int inflight = 0;
+    uint32_t inflight_len = 0;
+
+    /* Queue first request (OP_READ_SPARSE = 4 skips all-zero chunks over USB!) */
+    if (next_off < size) {
+        uint32_t req = (size - next_off > chunk_sz) ? chunk_sz : (uint32_t)(size - next_off);
+        req_hdr[0] = 4; /* OP_READ_SPARSE */
+        req_hdr[1] = disk_id;
+        memcpy(req_hdr + 2, &next_off, 8);
+        memcpy(req_hdr + 10, &req, 4);
+        if (pc_write_exact(sock, req_hdr, 14) < 0) {
+            snprintf(msg, msg_sz, "Stream send error on %s", stage);
+            free(buf);
+            close(fd);
+            return -1;
+        }
+        inflight = 1;
+        inflight_len = req;
+        next_off += req;
+    }
+
+    while (inflight) {
+        uint32_t cur_len = inflight_len;
+        uint64_t cur_off = off;
+
+        /* Receive current chunk header: st==0 (data follows), st==2 (all-zero sparse hole, 0 bytes!) */
+        int32_t st = -1;
+        if (pc_read_exact(sock, &st, 4) < 0 || (st != 0 && st != 2)) {
+            snprintf(msg, msg_sz, "Stream read error on %s at %llu MB (st=%d)",
+                     stage, (unsigned long long)(cur_off / (1024ULL * 1024ULL)), st);
+            free(buf);
+            close(fd);
+            return -1;
+        }
+        if (st == 0) {
+            if (pc_read_exact(sock, buf, cur_len) < 0) {
+                snprintf(msg, msg_sz, "Stream payload error on %s at %llu MB",
+                         stage, (unsigned long long)(cur_off / (1024ULL * 1024ULL)));
+                free(buf);
+                close(fd);
+                return -1;
+            }
+        }
+
+        /* Pipeline: immediately send NEXT request BEFORE writing to tmpfs / repainting UI! */
+        if (next_off < size) {
+            uint32_t nreq = (size - next_off > chunk_sz) ? chunk_sz : (uint32_t)(size - next_off);
+            req_hdr[0] = 4; /* OP_READ_SPARSE */
+            req_hdr[1] = disk_id;
+            memcpy(req_hdr + 2, &next_off, 8);
+            memcpy(req_hdr + 10, &nreq, 4);
+            if (pc_write_exact(sock, req_hdr, 14) < 0) {
+                snprintf(msg, msg_sz, "Stream send error on %s", stage);
+                free(buf);
+                close(fd);
+                return -1;
+            }
+            inflight = 1;
+            inflight_len = nreq;
+            next_off += nreq;
+        } else {
+            inflight = 0;
+        }
+
+        /* Write only non-zero chunks (sparse holes cost 0 bytes RAM in tmpfs!) */
+        if (st == 0 && !pc_is_all_zero(buf, cur_len)) {
+            if (pwrite(fd, buf, cur_len, (off_t)cur_off) != (ssize_t)cur_len) {
+                snprintf(msg, msg_sz, "RAM full while writing %s (%s)", stage, strerror(errno));
+                free(buf);
+                close(fd);
+                return -1;
+            }
+        }
+        off += cur_len;
+        *io_done += cur_len;
+        if (cb && (*io_done - last_cb_bytes >= 8 * 1024 * 1024 || off >= size)) {
+            last_cb_bytes = *io_done;
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            uint64_t now_ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+            double secs = (now_ns > start_ns) ? (double)(now_ns - start_ns) / 1e9 : 0.001;
+            double mbps = ((double)(*io_done) / (1024.0 * 1024.0)) / secs;
+            int pct = grand_total > 0 ? (int)((*io_done * 100ULL) / grand_total) : 0;
+            if (pct > 99 && *io_done < grand_total) pct = 99;
+            cb(pct, stage, *io_done, grand_total, mbps);
+        }
+    }
+
+    free(buf);
+    close(fd);
+    return 0;
+}
+
+/*
+ * Streams system/vendor/userdata from PC Stream into RAM (tmpfs), attaches loop0/1/2,
+ * resizes userdata in RAM, and closes TCP so the user can unplug USB completely!
+ */
+static int pc_stream_load_to_ram(const char *host, int port, uint32_t target_userdata_mb,
+                                 pc_ram_progress_cb_t cb, char *msg, size_t msg_sz) {
+    int orig_ns = -1;
+    pc_isolate_usb_netns(&orig_ns);
+
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        snprintf(msg, msg_sz, "Socket error: %s", strerror(errno));
+        pc_restore_netns(orig_ns);
+        return -1;
+    }
+
+    int one = 1;
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#ifdef TCP_QUICKACK
+    setsockopt(sock, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+#endif
+    int sbuf = 2 * 1024 * 1024;
+    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &sbuf, sizeof(sbuf));
+    setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &sbuf, sizeof(sbuf));
+
+    struct timeval tv;
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in sin;
+    memset(&sin, 0, sizeof(sin));
+    sin.sin_family = AF_INET;
+    sin.sin_port = htons((uint16_t)port);
+    inet_pton(AF_INET, host, &sin.sin_addr);
+
+    if (connect(sock, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
+        snprintf(msg, msg_sz, "Cannot reach PC Server at %s:%d — start usboot_stream.py with *-ram.img",
+                 host, port);
+        close(sock);
+        pc_restore_netns(orig_ns);
+        return -1;
+    }
+
+    if (pc_write_exact(sock, "USBT", 4) < 0) {
+        snprintf(msg, msg_sz, "Handshake write failed");
+        close(sock);
+        pc_restore_netns(orig_ns);
+        return -1;
+    }
+    uint8_t hdr[28];
+    if (pc_read_exact(sock, hdr, sizeof(hdr)) < 0 || memcmp(hdr, "USBT", 4) != 0) {
+        snprintf(msg, msg_sz, "Invalid PC Server handshake");
+        close(sock);
+        pc_restore_netns(orig_ns);
+        return -1;
+    }
+
+    uint64_t sizes[3];
+    memcpy(&sizes[0], hdr + 4, 8);
+    memcpy(&sizes[1], hdr + 12, 8);
+    memcpy(&sizes[2], hdr + 20, 8);
+    if (sizes[0] == 0 || sizes[1] == 0 || sizes[2] == 0) {
+        snprintf(msg, msg_sz, "PC Server reported empty image size");
+        close(sock);
+        pc_restore_netns(orig_ns);
+        return -1;
+    }
+
+    uint64_t mem_total = pc_get_mem_total_bytes();
+    uint64_t total_need = sizes[0] + sizes[1] + sizes[2];
+    if (sizes[2] > 2048ULL * 1024ULL * 1024ULL) {
+        snprintf(msg, msg_sz, "userdata.img is %llu MB — pass userdata-ram.img (1 GB sparse) for RAM Boot!",
+                 (unsigned long long)(sizes[2] / (1024ULL * 1024ULL)));
+        close(sock);
+        pc_restore_netns(orig_ns);
+        return -1;
+    }
+    if (mem_total > 0 && (sizes[0] + sizes[1]) > (mem_total * 75ULL) / 100ULL) {
+        snprintf(msg, msg_sz, "system+vendor (%llu MB) too big for RAM (%llu MB) — use system-ram.img!",
+                 (unsigned long long)((sizes[0] + sizes[1]) / (1024ULL * 1024ULL)),
+                 (unsigned long long)(mem_total / (1024ULL * 1024ULL)));
+        close(sock);
+        pc_restore_netns(orig_ns);
+        return -1;
+    }
+
+    tv.tv_sec = 15;
+    tv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    mkdir("/debug_ramdisk", 0755);
+    umount2("/debug_ramdisk", MNT_DETACH);
+    if (mount("tmpfs", "/debug_ramdisk", "tmpfs", MS_NOSUID | MS_NODEV, "size=3072m,mode=0755") < 0) {
+        snprintf(msg, msg_sz, "RAM tmpfs mount failed (%s)", strerror(errno));
+        close(sock);
+        pc_restore_netns(orig_ns);
+        return -1;
+    }
+
+    struct timespec ts0;
+    clock_gettime(CLOCK_MONOTONIC, &ts0);
+    uint64_t start_ns = (uint64_t)ts0.tv_sec * 1000000000ULL + (uint64_t)ts0.tv_nsec;
+    uint64_t done = 0;
+
+    if (pc_stream_disk_to_file(sock, 0, "system", "/debug_ramdisk/system.img", sizes[0],
+                               &done, total_need, start_ns, cb, msg, msg_sz) < 0 ||
+        pc_stream_disk_to_file(sock, 1, "vendor", "/debug_ramdisk/vendor.img", sizes[1],
+                               &done, total_need, start_ns, cb, msg, msg_sz) < 0 ||
+        pc_stream_disk_to_file(sock, 2, "userdata", "/debug_ramdisk/userdata.img", sizes[2],
+                               &done, total_need, start_ns, cb, msg, msg_sz) < 0) {
+        close(sock);
+        pc_restore_netns(orig_ns);
+        umount2("/debug_ramdisk", MNT_DETACH);
+        return -1;
+    }
+
+    /* All bytes are now in RAM! Close PC connection completely. */
+    close(sock);
+    pc_restore_netns(orig_ns);
+
+    pc_ram_sys_is_erofs = pc_check_erofs_magic("/debug_ramdisk/system.img");
+    pc_ram_vnd_is_erofs = pc_check_erofs_magic("/debug_ramdisk/vendor.img");
+
+    /* Grow sparse userdata.img in tmpfs to user-selected virtual capacity BEFORE attaching loop2 */
+    uint64_t ud_final = (uint64_t)target_userdata_mb * 1024ULL * 1024ULL;
+    if (ud_final < sizes[2]) ud_final = sizes[2];
+    if (ud_final > sizes[2]) {
+        truncate("/debug_ramdisk/userdata.img", (off_t)ud_final);
+        if (cb) cb(100, "expanding /data", total_need, total_need, 0.0);
+        if (access("/system/bin/e2fsck", X_OK) == 0) {
+            pid_t cpid = fork();
+            if (cpid == 0) {
+                int dn = open("/dev/null", O_RDWR);
+                if (dn >= 0) { dup2(dn, 1); dup2(dn, 2); close(dn); }
+                char *cargv[] = { "/system/bin/e2fsck", "-p", "-f", "/debug_ramdisk/userdata.img", NULL };
+                execv("/system/bin/e2fsck", cargv);
+                _exit(127);
+            }
+            if (cpid > 0) waitpid(cpid, NULL, 0);
+        }
+        if (access("/system/bin/resize2fs", X_OK) == 0) {
+            pid_t rpid = fork();
+            if (rpid == 0) {
+                int dn = open("/dev/null", O_RDWR);
+                if (dn >= 0) { dup2(dn, 1); dup2(dn, 2); close(dn); }
+                char *rargv[] = { "/system/bin/resize2fs", "-f", "/debug_ramdisk/userdata.img", NULL };
+                execv("/system/bin/resize2fs", rargv);
+                _exit(127);
+            }
+            if (rpid > 0) waitpid(rpid, NULL, 0);
+        }
+    }
+
+    if (pc_attach_loop(0, "/debug_ramdisk/system.img", 1, sizes[0], msg, msg_sz) < 0 ||
+        pc_attach_loop(1, "/debug_ramdisk/vendor.img", pc_ram_vnd_is_erofs ? 1 : 0, sizes[1], msg, msg_sz) < 0 ||
+        pc_attach_loop(2, "/debug_ramdisk/userdata.img", 0, ud_final, msg, msg_sz) < 0) {
+        return -1;
+    }
+
+    snprintf(msg, msg_sz, "Loaded %llu MB into RAM (/data=%u MB)! Safe to unplug USB cable now.",
+             (unsigned long long)(total_need / (1024ULL * 1024ULL)),
+             (unsigned int)(ud_final / (1024ULL * 1024ULL)));
     return 0;
 }
 

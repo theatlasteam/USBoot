@@ -26,6 +26,7 @@ MAGIC = b"USBT"
 OP_READ = 1
 OP_WRITE = 2
 OP_FLUSH = 3
+OP_READ_SPARSE = 4
 
 
 def udp_log_listener(host: str, log_port: int, log_file: str, show_all: bool) -> None:
@@ -163,6 +164,15 @@ def serve_client(conn: socket.socket, addr, files, sizes, names, ro_flags):
                     data = data + b"\x00" * (length - len(data))
                 conn.sendall(ok_hdr + data)
                 total_read += length
+            elif op == OP_READ_SPARSE:
+                data = os.pread(fd, length, offset)
+                if len(data) < length:
+                    data = data + b"\x00" * (length - len(data))
+                if data == (b"\x00" * length):
+                    conn.sendall(struct.pack("<i", 2))
+                else:
+                    conn.sendall(ok_hdr + data)
+                    total_read += length
 
             elif op == OP_WRITE:
                 if length > len(w_buf):

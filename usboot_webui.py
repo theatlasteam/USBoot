@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-USBoot Studio — Material Design 2 WebUI & PC Stream Server
+USBoot Studio — Material 3 Expressive WebUI & PC Stream Server
 Diskless Android boot & eMMC recovery toolkit for dead/RO-eMMC devices (Redmi 5 Plus / vince).
 
 Zero external Python dependencies (Python 3.9+ stdlib only).
@@ -29,6 +29,7 @@ MAGIC = b"USBT"
 OP_READ = 1
 OP_WRITE = 2
 OP_FLUSH = 3
+OP_READ_SPARSE = 4
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBUI_DIR = os.path.join(BASE_DIR, "webui")
@@ -212,7 +213,7 @@ class StreamManager:
             "ops": 0,
             "started_at": 0,
         }
-        self.log_buffer: collections.deque = collections.deque(maxlen=400)
+        self.log_buffer: collections.deque = collections.deque(maxlen=4000)
 
     def _resolve_path(self, p: str) -> str:
         return p if os.path.isabs(p) else os.path.join(BASE_DIR, p)
@@ -481,6 +482,15 @@ class StreamManager:
                         data = data + b"\x00" * (length - len(data))
                     conn.sendall(ok_hdr + data)
                     total_read += length
+                elif op == OP_READ_SPARSE:
+                    data = os.pread(fd, length, offset)
+                    if len(data) < length:
+                        data = data + b"\x00" * (length - len(data))
+                    if data == (b"\x00" * length):
+                        conn.sendall(struct.pack("<i", 2))
+                    else:
+                        conn.sendall(ok_hdr + data)
+                        total_read += length
                 elif op == OP_WRITE:
                     if length > len(w_buf):
                         w_buf = bytearray(length)
@@ -853,8 +863,11 @@ def make_handler(manager: StreamManager, hub: EventHub):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="USBoot Studio — Material Design 2 WebUI & PC Stream Server")
-    ap.add_argument("--web-host", default="127.0.0.1", help="WebUI bind host (default: 127.0.0.1)")
+    ap = argparse.ArgumentParser(description="USBoot Studio — Material 3 Expressive WebUI & PC Stream Server")
+    ap.add_argument(
+        "--host", "--web-host", dest="web_host", nargs="?", const="0.0.0.0", default="127.0.0.1",
+        help="Expose WebUI to LAN (binds 0.0.0.0 if no IP given; default: 127.0.0.1)",
+    )
     ap.add_argument("--web-port", type=int, default=8080, help="WebUI HTTP port (default: 8080)")
     ap.add_argument("--stream-host", default="0.0.0.0", help="PC Stream bind host (default: 0.0.0.0)")
     ap.add_argument("--stream-port", type=int, default=10809, help="PC Stream TCP port (default: 10809)")
@@ -866,8 +879,22 @@ def main():
     httpd = ThreadingHTTPServer((args.web_host, args.web_port), make_handler(manager, hub))
 
     print("=" * 64)
-    print(f"  USBoot Studio (Material Design 2 WebUI)")
-    print(f"  Open in browser: http://{args.web_host}:{args.web_port}")
+    print("  USBoot Studio (Material 3 Expressive WebUI)")
+    if args.web_host == "0.0.0.0":
+        lan_ip = None
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                lan_ip = s.getsockname()[0]
+        except OSError:
+            pass
+        print(f"  Local:   http://127.0.0.1:{args.web_port}")
+        if lan_ip:
+            print(f"  Network: http://{lan_ip}:{args.web_port}")
+        else:
+            print(f"  Network: http://0.0.0.0:{args.web_port}")
+    else:
+        print(f"  Open in browser: http://{args.web_host}:{args.web_port}")
     print("=" * 64)
     try:
         httpd.serve_forever()
